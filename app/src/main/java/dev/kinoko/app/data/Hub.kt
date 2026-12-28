@@ -20,22 +20,55 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /** Where an HTTP request to the computer goes now, with this device's token. */
 class Route(val url: String, val token: String, val client: OkHttpClient)
 
 /** A paired computer: where it is, and this device's token for it. */
-data class Hub(val url: String, val token: String, val device: String, val lan: Lan? = null) {
+data class Hub(
+    val url: String,
+    val token: String,
+    val device: String,
+    val lan: Lan? = null,
+    val label: String? = null,
+) {
+    /** Stable key identifying this paired PC. */
+    val id: String get() = url.trimEnd('/')
     val host: String get() = url.substringAfter("://").substringBefore('/')
 
     /** The machine's name (omarchy from omarchy.tail1.ts.net), or the whole address when it is an IP. */
     val shortHost: String get() = host.substringBefore(':').let { h -> if (h.any(Char::isLetter) && h.contains('.')) h.substringBefore('.') else h }
+    val displayName: String get() = label?.takeIf { it.isNotBlank() } ?: shortHost
     val ws: String get() = url.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/v1/ws"
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("url", url)
+        put("token", token)
+        put("device", device)
+        if (lan != null) put("lan", JSONObject().put("url", lan.url).put("pin", lan.pin))
+        if (!label.isNullOrBlank()) put("label", label)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): Hub? {
+            val url = o.optStringOrNull("url") ?: return null
+            val token = o.optStringOrNull("token") ?: return null
+            val lanObj = o.optJSONObject("lan")
+            val lan = if (lanObj != null) {
+                val u = lanObj.optStringOrNull("url")
+                val p = lanObj.optStringOrNull("pin")
+                if (u != null && p != null) Lan(u, p) else null
+            } else null
+            return Hub(url, token, o.optString("device", ""), lan, o.optStringOrNull("label"))
+        }
+    }
 }
 
-/** The paired computer, kept encrypted (Android Keystore). */
+/** Paired computers, kept encrypted (Android Keystore), with seamless migration from single-hub storage. */
 class HubStore(context: Context) {
     private val prefs = EncryptedSharedPreferences.create(
         "hub",
@@ -45,7 +78,21 @@ class HubStore(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
 
-    fun load(): Hub? {
+    fun loadAll(): List<Hub> {
+        val raw = prefs.getString("hubs_v2", null)
+        if (!raw.isNullOrBlank()) {
+            val list = runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(Hub::fromJson) }
+            }.getOrDefault(emptyList())
+            if (list.isNotEmpty()) return list
+        }
+        return listOfNotNull(loadLegacy())
+    }
+
+    fun load(): Hub? = loadAll().firstOrNull()
+
+    private fun loadLegacy(): Hub? {
         val url = prefs.getString("url", null) ?: return null
         val token = prefs.getString("token", null) ?: return null
         val lanUrl = prefs.getString("lanUrl", null)
@@ -53,10 +100,23 @@ class HubStore(context: Context) {
         return Hub(url, token, prefs.getString("device", "") ?: "", if (lanUrl != null && pin != null) Lan(lanUrl, pin) else null)
     }
 
-    fun save(hub: Hub) = prefs.edit()
-        .putString("url", hub.url).putString("token", hub.token).putString("device", hub.device)
-        .putString("lanUrl", hub.lan?.url).putString("lanPin", hub.lan?.pin)
-        .apply()
+    fun saveAll(hubs: List<Hub>) {
+        val arr = JSONArray().apply { hubs.forEach { put(it.toJson()) } }
+        val first = hubs.firstOrNull()
+        prefs.edit()
+            .putString("hubs_v2", arr.toString())
+            .putString("url", first?.url)
+            .putString("token", first?.token)
+            .putString("device", first?.device)
+            .putString("lanUrl", first?.lan?.url)
+            .putString("lanPin", first?.lan?.pin)
+            .apply()
+    }
+
+    fun save(hub: Hub) {
+        val current = loadAll().filterNot { it.id == hub.id }
+        saveAll(listOf(hub) + current)
+    }
 
     fun clear() = prefs.edit().clear().apply()
 }
@@ -76,12 +136,25 @@ val http: OkHttpClient = OkHttpClient.Builder()
     .pingInterval(25, TimeUnit.SECONDS) // a dead connection (a tunnel, a lift) is noticed soon
     .build()
 
+/** Fetches a small image file from a paired hub's `/v1/file` endpoint (authenticated by device token). */
+suspend fun fetchHubFile(route: Route, agentId: String, path: String): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+        val qa = URLEncoder.encode(agentId, "UTF-8")
+        val qp = URLEncoder.encode(path, "UTF-8")
+        val req = Request.Builder()
+            .url("${route.url}/v1/file?agent=$qa&path=$qp")
+            .header("Authorization", "Bearer ${route.token}")
+            .build()
+        route.client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) null else res.body?.bytes()?.takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull()
+}
+
 /** Why the computer could not be reached, in words that say what to do. */
 fun unreachable(url: String, e: Throwable): String {
     val host = url.substringAfter("://").substringBefore('/').substringBefore(':')
-    // Its certificate is not the one the code names: someone else at that address, or an old code.
     if (e is javax.net.ssl.SSLException) return "The computer at $host did not prove it is yours (its certificate is not the one in the code). Get a new code: kinoko serve pair"
-    // A home network's address: only reachable from that network.
     if (Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)""").containsMatchIn(host))
         return "Can't reach $host: that is the computer's address on its home network. Join that Wi-Fi, or, from anywhere, turn Tailscale on in the computer (tailscale up), restart kinoko serve and scan a new code."
     return if (host.endsWith(".ts.net")) "Can't reach $host. Is Tailscale on in this device? The computer is shared with your tailnet only (or run `kinoko serve --funnel`)."
@@ -91,7 +164,6 @@ fun unreachable(url: String, e: Throwable): String {
 /** Trades a pairing code for a token. */
 suspend fun pair(link: PairingLink, device: String): Result<Hub> = withContext(Dispatchers.IO) {
     runCatching {
-        // The local network first when the code offers it (at home, no Tailscale needed).
         val local = link.lan?.let { lan -> runCatching { exchange(lan.url, pinnedClient(http, lan), link, device) }.getOrNull() }
         local ?: try {
             exchange(link.url, http, link, device)
@@ -101,10 +173,7 @@ suspend fun pair(link: PairingLink, device: String): Result<Hub> = withContext(D
     }
 }
 
-/**
- * "Forget this computer": tells the computer first, so it forgets this device too (no stale entry
- * there). Best effort, a few seconds at most: offline, it stays listed (`kinoko serve revoke`).
- */
+/** "Forget this computer": tells the computer first, best effort. */
 suspend fun unpair(hub: Hub): Boolean = withContext(Dispatchers.IO) {
     val quick = http.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
     val routes = listOfNotNull(hub.lan?.let { it.url to pinnedClient(quick, it) }, hub.url to quick)
@@ -121,14 +190,13 @@ private fun exchange(base: String, client: OkHttpClient, link: PairingLink, devi
     client.newCall(Request.Builder().url("$base/v1/pair").post(body).build()).execute().use { res ->
         val json = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
         if (!res.isSuccessful) error(json.optString("error").ifBlank { "the computer said ${res.code}" })
-        // The main address stays the QR's (Tailscale, from anywhere); the local one is extra.
         return Hub(link.url, json.getString("token"), json.optJSONObject("device")?.optString("name") ?: device, Lan.from(json.optJSONObject("lan")) ?: link.lan)
     }
 }
 
 /**
- * The live connection to the computer: one WebSocket, reopened with a growing pause when it drops
- * (1 s, 2 s, 4 s… up to 15 s), until the app says stop or the computer forgets this device.
+ * The live connection to one paired computer: one WebSocket, reopened with backoff when it drops,
+ * thread-safe across OkHttp callbacks and Main.
  */
 class HubClient(private val scope: CoroutineScope) {
     private val lock = Any()
@@ -139,11 +207,8 @@ class HubClient(private val scope: CoroutineScope) {
 
     private var socket: WebSocket? = null
     private var hub: Hub? = null
-    /** How the computer is reached right now (its address, and the client that trusts it): the
-     *  HTTP requests beside the WebSocket (speech) go the same way. Null while offline. */
     @Volatile var route: Route? = null
         private set
-    /** Each round tries the local network first, then the main address (Tailscale). */
     private var viaLan = true
     private var retry: Job? = null
     private var attempt = 0
@@ -158,15 +223,12 @@ class HubClient(private val scope: CoroutineScope) {
         openLocked()
     }
 
-    /** The computer's addresses changed (its LAN IP): used from the next connection on. */
     fun update(target: Hub) = synchronized(lock) {
         if (hub != null) hub = target
     }
 
-    /** Try now (the app came back to the foreground, the network returned). */
     fun nudge() = synchronized(lock) {
         if (_connection.value is Connection.Online || hub == null || _connection.value is Connection.Unpaired) return
-        // Do not tear down an in-flight connection attempt; only wake a sleeping retry timer.
         if (socket != null) return
         retry?.cancel()
         retry = null
@@ -183,7 +245,6 @@ class HubClient(private val scope: CoroutineScope) {
         _connection.value = Connection.Offline
     }
 
-    /** Sends a message; its id, or null when offline. */
     fun send(message: JSONObject): String? = synchronized(lock) {
         val id = message.optString("id").ifBlank { "m${++seq}" }
         message.put("id", id)
@@ -222,7 +283,6 @@ class HubClient(private val scope: CoroutineScope) {
                     _connection.value = Connection.Unpaired
                     return
                 }
-                // Not home (or the computer is off it): straight on to the main address.
                 if (lan != null) {
                     viaLan = false
                     openLocked()

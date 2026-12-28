@@ -1,0 +1,54 @@
+/// C ABI exports for `libkinoko_blood.so` (Android ARM64 + Linux x64 host tests).
+/// Every function writes UTF-8 JSON into caller-provided `out`. If `out` is too small, it returns
+/// `-needed_len` so the JNI shim can allocate exact space and retry with zero cross-FFI leaks.
+namespace kinoko_mobile
+
+pub const CORE_VERSION: str = "kinoko-blood-core/0.9.0"
+
+priv fn write_out(text: str, mut out: [u8]) -> i64 {
+    let bytes: [u8] = text
+    let need: u64 = bytes.len()
+    if need > out.len() {
+        return -(need.to_i64())
+    }
+    let _ = std.slice.copy_bytes(mut out, bytes)
+    need.to_i64()
+}
+
+@export("kinoko_mobile_version")
+pub fn kinoko_mobile_version(mut out: [u8]) -> i64 {
+    write_out(CORE_VERSION, mut out)
+}
+
+@export("kinoko_mobile_build_transcript")
+pub fn kinoko_mobile_build_transcript(history_utf8: [u8], mut out: [u8]) -> i64 {
+    let raw: str = std.text.from_utf8_lossy(history_utf8)
+    let parsed: std.json.Value = parse_opt(raw) ?? std.json.object().finish()
+    let st: TranscriptState = build_transcript_state(parsed)
+    let encoded: str = std.json.encode<std.json.Value>(transcript_to_json(st))
+    write_out(encoded, mut out)
+}
+
+@export("kinoko_mobile_apply_event")
+pub fn kinoko_mobile_apply_event(state_utf8: [u8], event_utf8: [u8], mut out: [u8]) -> i64 {
+    let raw_state: str = std.text.from_utf8_lossy(state_utf8)
+    let raw_event: str = std.text.from_utf8_lossy(event_utf8)
+    let st: TranscriptState = match parse_opt(raw_state) {
+        .Some(v) => transcript_from_json(v),
+        .None => TranscriptState {},
+    }
+    match parse_opt(raw_event) {
+        .Some(ev) => apply_event_state(mut st, ev),
+        .None => (),
+    }
+    let encoded: str = std.json.encode<std.json.Value>(transcript_to_json(st))
+    write_out(encoded, mut out)
+}
+
+@export("kinoko_mobile_summarize_tool")
+pub fn kinoko_mobile_summarize_tool(name_utf8: [u8], args_utf8: [u8], mut out: [u8]) -> i64 {
+    let name: str = std.text.from_utf8_lossy(name_utf8)
+    let args_raw: str = std.text.from_utf8_lossy(args_utf8)
+    let args: std.json.Value = parse_opt(args_raw) ?? .Null
+    write_out(summarize_tool(name, args), mut out)
+}

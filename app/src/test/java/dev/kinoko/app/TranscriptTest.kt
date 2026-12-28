@@ -119,4 +119,26 @@ class TranscriptTest {
         val t = Transcript()
         assertEquals(t, t.apply(e("""{"type":"something_new"}""")))
     }
+
+    @Test
+    fun bloodCoreExtractsWriteCodeEditDiffAndReadImages() {
+        assertTrue("native Blood core should load on host JVM", dev.kinoko.app.data.BloodCore.available)
+        assertTrue(dev.kinoko.app.data.BloodCore.version.startsWith("kinoko-blood-core/"))
+        val messages = listOf(
+            Message.from(e("""{"id":"1","role":"assistant","content":"","toolCalls":[{"id":"w1","name":"write","args":{"path":"demo.blood","content":"fn hi() {\n  1\n}\n"}},{"id":"e1","name":"edit","args":{"path":"demo.blood","edits":[{"old":"  1","new":"  2\n  3"}]}}]}""")),
+            Message.from(e("""{"id":"2","role":"tool","toolCallId":"w1","content":"wrote demo.blood"}""")),
+            Message.from(e("""{"id":"3","role":"tool","toolCallId":"e1","content":"edited demo.blood"}""")),
+        )
+        val t = Transcript.of(messages, emptyList(), running = false)
+        val writeTool = t.items[0] as ToolItem
+        val editTool = t.items[1] as ToolItem
+        assertEquals("write", writeTool.kind)
+        assertEquals("Blood", writeTool.lang)
+        assertEquals(3, writeTool.lineCount)
+        assertTrue(writeTool.code!!.contains("fn hi()"))
+        assertEquals("edit", editTool.kind)
+        assertEquals(2, editTool.added)
+        assertEquals(1, editTool.removed)
+        assertTrue(editTool.diff!!.contains("+  3"))
+    }
 }

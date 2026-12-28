@@ -378,7 +378,11 @@ private fun MarkdownBlock(block: Block, last: Boolean = false) {
         is Block.Heading -> Text(
             inline(block.text),
             style = body.copy(fontSize = when (block.level) { 1 -> 22.sp; 2 -> 19.sp; else -> 17.sp }, fontWeight = FontWeight.Bold),
-            color = if (block.level == 1) Kinoko.softRed else Kinoko.cream,
+            color = when (block.level) {
+                1 -> Kinoko.coral
+                2 -> Kinoko.lavender
+                else -> Kinoko.honey
+            },
             modifier = Modifier.padding(top = 4.dp),
         )
         is Block.Paragraph -> Text(inline(block.text), style = body)
@@ -401,7 +405,7 @@ private fun MarkdownBlock(block: Block, last: Boolean = false) {
 @Composable
 fun CodeBlock(lang: String, text: String) {
     Column(
-        Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().background(Kinoko.codeBg, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (lang == "table") "" else lang, style = MaterialTheme.typography.labelSmall, color = Kinoko.muted, modifier = Modifier.weight(1f))
