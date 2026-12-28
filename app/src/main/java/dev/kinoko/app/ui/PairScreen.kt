@@ -51,10 +51,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.kinoko.app.R
 import androidx.compose.ui.text.style.TextAlign
@@ -94,13 +96,18 @@ fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit, onCancel
         Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(144.dp))
         Text(
             if (onCancel != null) "Add a PC" else "Kinoko",
-            style = MaterialTheme.typography.headlineLarge,
-            color = Kinoko.text,
+            style = TextStyle(
+                fontFamily = StudioSans,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 34.sp,
+                letterSpacing = (-0.9).sp,
+                brush = Kinoko.brandBrush,
+            ),
         )
         Text(
             "Your terminals & agents, from anywhere. On your computer run\nkinoko serve pair\nand scan the code it shows.",
             style = MaterialTheme.typography.bodyMedium,
-            color = Kinoko.muted,
+            color = Kinoko.text2,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
@@ -110,22 +117,22 @@ fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit, onCancel
                 else camera.launch(Manifest.permission.CAMERA)
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(54.dp),
+            modifier = Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(14.dp)).background(Kinoko.primaryBrush),
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Kinoko.brass, contentColor = Kinoko.night),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Kinoko.onAccent),
         ) {
             Icon(Icons.Outlined.QrCodeScanner, null)
-            Text("  Scan pairing QR", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("  Scan pairing QR", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
         }
         OutlinedButton(
             onClick = { clipboard.getText()?.text?.let(onLink) },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, Kinoko.line2),
+            border = BorderStroke(1.dp, Kinoko.lavenderLine),
         ) {
-            Icon(Icons.Outlined.ContentPaste, null, tint = Kinoko.brassHi)
-            Text("  Paste pairing link", color = Kinoko.brassHi)
+            Icon(Icons.Outlined.ContentPaste, null, tint = Kinoko.lavender)
+            Text("  Paste pairing link", color = Kinoko.lavender, fontWeight = FontWeight.SemiBold)
         }
         if (onCancel != null) {
             TextButton(onClick = onCancel) { Text("Back to sessions", color = Kinoko.muted) }

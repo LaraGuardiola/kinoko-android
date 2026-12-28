@@ -61,9 +61,9 @@ import androidx.compose.ui.window.DialogProperties
 import dev.kinoko.app.data.ToolItem
 
 /**
- * Rich Kinoko Studio tool card: shows the actual code for `write`, colored unified diff for `edit`,
- * inline photo thumbnails + full-screen lightbox for `read` images, `$ command` + exit code for
- * `bash`, grouped matches for `search`, and live checklist for `todo`.
+ * Rich Kinoko Studio (:4200) tool card: shows the actual code for `write`, colored unified diff for
+ * `edit`, inline photo thumbnails + full-screen lightbox for `read` images, `$ command` + exit code
+ * for `bash`, grouped matches for `search`, and live checklist for `todo`.
  */
 @Composable
 fun RichToolCard(
@@ -71,7 +71,6 @@ fun RichToolCard(
     fetchedImageBytes: ByteArray? = null,
     onRequestImage: (path: String) -> Unit = {},
 ) {
-    // Default open for write/edit/todo/read-image/failed so the user sees what changed immediately.
     var open by remember(tool.key) {
         mutableStateOf(
             tool.kind == "edit" || tool.kind == "write" || tool.kind == "todo" || tool.isImage || tool.failed,
@@ -79,23 +78,24 @@ fun RichToolCard(
     }
     var lightbox by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    // Fetch read image bytes from hub `/v1/file` when history stripped base64 payloads.
     LaunchedEffect(tool.key, tool.isImage, tool.path, tool.images.size) {
         if (tool.isImage && tool.images.isEmpty() && !tool.path.isNullOrBlank() && fetchedImageBytes == null) {
             onRequestImage(tool.path)
         }
     }
 
-    val borderColor = when {
-        tool.running -> Kinoko.brassLine
-        tool.failed -> Kinoko.rustLine
-        tool.kind == "write" || tool.kind == "edit" -> Kinoko.line2
+    val accentLine = when {
+        tool.running -> Kinoko.lavenderLine
+        tool.failed -> Kinoko.coralLine
+        tool.kind == "write" -> Kinoko.mintLine
+        tool.kind == "edit" -> Kinoko.honeyLine
+        tool.kind == "read" -> Kinoko.cyanLine
+        tool.kind == "bash" -> Kinoko.lavenderLine
+        tool.kind == "search" -> Kinoko.peachLine
+        tool.kind == "todo" -> Kinoko.mintLine
         else -> Kinoko.line
     }
-    val cardBg = when {
-        tool.failed -> Kinoko.rustWash
-        else -> Kinoko.panel
-    }
+    val cardBg = if (tool.failed) Kinoko.coralWash else Kinoko.card
 
     val hasBody = !tool.code.isNullOrBlank() ||
         !tool.diff.isNullOrBlank() ||
@@ -114,18 +114,17 @@ fun RichToolCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = cardBg,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(1.dp, accentLine),
         modifier = Modifier.fillMaxWidth().animateContentSize(),
     ) {
         Column(Modifier.fillMaxWidth().clickable(enabled = hasBody) { open = !open }.padding(12.dp)) {
-            // Header row: status + tool pill + path/command + stats + copy + chevron
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 when {
-                    tool.running -> CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = Kinoko.brass)
-                    tool.failed -> Icon(Icons.Outlined.Close, null, tint = Kinoko.rust, modifier = Modifier.size(15.dp))
-                    else -> Icon(Icons.Outlined.Check, null, tint = Kinoko.sage, modifier = Modifier.size(15.dp))
+                    tool.running -> CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = Kinoko.lavender)
+                    tool.failed -> Icon(Icons.Outlined.Close, null, tint = Kinoko.coral, modifier = Modifier.size(15.dp))
+                    else -> Icon(Icons.Outlined.Check, null, tint = Kinoko.mint, modifier = Modifier.size(15.dp))
                 }
                 Spacer(Modifier.width(8.dp))
                 ToolBadge(tool.kind, tool.name)
@@ -168,7 +167,7 @@ fun RichToolCard(
     lightbox?.let { bmp ->
         Dialog(onDismissRequest = { lightbox = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(
-                Modifier.fillMaxSize().background(Color(0xEB0C0B09)).clickable { lightbox = null }.padding(16.dp),
+                Modifier.fillMaxSize().background(Color(0xEB13111C)).clickable { lightbox = null }.padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -185,13 +184,13 @@ fun RichToolCard(
 @Composable
 private fun ToolBadge(kind: String, name: String) {
     val (label, bg, fg) = when (kind) {
-        "write" -> Triple("WRITE", Kinoko.brassWash, Kinoko.brassHi)
-        "edit" -> Triple("EDIT", Color(0x1FA4BD92), Kinoko.sage)
-        "read" -> Triple("READ", Color(0x1AB5C7D9), Kinoko.blue)
-        "bash" -> Triple("BASH", Color(0x1FE2B26C), Kinoko.amber)
-        "search" -> Triple("SEARCH", Color(0x1AD2AD78), Kinoko.brass)
-        "todo" -> Triple("PLAN", Color(0x1FA4BD92), Kinoko.sage)
-        else -> Triple(name.uppercase().take(8), Kinoko.surfaceHi, Kinoko.text2)
+        "write" -> Triple("WRITE", Kinoko.mintWash, Kinoko.mint)
+        "edit" -> Triple("EDIT", Kinoko.honeyWash, Kinoko.honey)
+        "read" -> Triple("READ", Kinoko.cyanWash, Kinoko.cyan)
+        "bash" -> Triple("BASH", Kinoko.lavenderWash, Kinoko.lavender)
+        "search" -> Triple("SEARCH", Kinoko.peachWash, Kinoko.peach)
+        "todo" -> Triple("PLAN", Kinoko.mintWash, Kinoko.mint)
+        else -> Triple(name.uppercase().take(8), Kinoko.soft, Kinoko.text2)
     }
     Text(
         label,
@@ -201,9 +200,9 @@ private fun ToolBadge(kind: String, name: String) {
         letterSpacing = 0.6.sp,
         color = fg,
         modifier = Modifier
-            .background(bg, RoundedCornerShape(6.dp))
-            .border(0.75.dp, fg.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .background(bg, RoundedCornerShape(999.dp))
+            .border(0.75.dp, fg.copy(alpha = 0.40f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
 
@@ -212,10 +211,10 @@ private fun ToolMetaPills(tool: ToolItem) {
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (tool.added > 0 || tool.removed > 0) {
             if (tool.added > 0) {
-                Text("+${tool.added}", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.sage, fontWeight = FontWeight.SemiBold)
+                Text("+${tool.added}", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.mint, fontWeight = FontWeight.Bold)
             }
             if (tool.removed > 0) {
-                Text("-${tool.removed}", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.rust, fontWeight = FontWeight.SemiBold)
+                Text("-${tool.removed}", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.coral, fontWeight = FontWeight.Bold)
             }
         } else if (tool.lineCount > 0) {
             Text("${tool.lineCount}L", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted)
@@ -226,11 +225,12 @@ private fun ToolMetaPills(tool: ToolItem) {
                 "exit ${tool.exitCode}",
                 fontFamily = StudioMono,
                 fontSize = 10.5.sp,
-                color = if (ok) Kinoko.sage else Kinoko.rust,
+                fontWeight = FontWeight.Bold,
+                color = if (ok) Kinoko.mint else Kinoko.coral,
             )
         }
         if (tool.isImage) {
-            Text("IMG", fontFamily = StudioMono, fontSize = 10.sp, color = Kinoko.brassHi)
+            Text("IMG", fontFamily = StudioMono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Kinoko.peach)
         }
     }
 }
@@ -267,8 +267,8 @@ private fun EditBody(tool: ToolItem, copyPayload: String) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(Kinoko.night, RoundedCornerShape(10.dp))
-                .border(0.75.dp, Kinoko.line, RoundedCornerShape(10.dp))
+                .background(Kinoko.codeBg, RoundedCornerShape(12.dp))
+                .border(1.dp, Kinoko.line, RoundedCornerShape(12.dp))
                 .padding(vertical = 8.dp),
         ) {
             Row(
@@ -288,9 +288,9 @@ private fun EditBody(tool: ToolItem, copyPayload: String) {
                 for (line in shown) {
                     val (bg, fg) = when {
                         line.startsWith("+++") || line.startsWith("---") -> Color.Transparent to Kinoko.muted
-                        line.startsWith("@@") -> Kinoko.brassWash to Kinoko.brassHi
-                        line.startsWith("+") -> Kinoko.sageWash to Kinoko.sage
-                        line.startsWith("-") -> Kinoko.rustWash to Kinoko.rust
+                        line.startsWith("@@") -> Kinoko.diffHunkBg to Kinoko.lavender
+                        line.startsWith("+") -> Kinoko.diffAddBg to Kinoko.mint
+                        line.startsWith("-") -> Kinoko.diffDelBg to Kinoko.coral
                         else -> Color.Transparent to Kinoko.text2
                     }
                     Text(
@@ -309,7 +309,8 @@ private fun EditBody(tool: ToolItem, copyPayload: String) {
                     "Show ${allLines.size - limit} more diff lines",
                     fontFamily = StudioMono,
                     fontSize = 11.5.sp,
-                    color = Kinoko.brass,
+                    fontWeight = FontWeight.Bold,
+                    color = Kinoko.honey,
                     modifier = Modifier.clickable { showAll = true }.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
@@ -321,7 +322,6 @@ private fun EditBody(tool: ToolItem, copyPayload: String) {
 
 @Composable
 private fun ReadBody(tool: ToolItem, fetchedBytes: ByteArray?, onZoom: (ImageBitmap) -> Unit) {
-    // 1. Inline base64 images (live tool_output) or hub-fetched bytes (resumed history).
     val bitmaps = remember(tool.images, fetchedBytes) {
         val list = mutableListOf<ImageBitmap>()
         for (img in tool.images) {
@@ -348,12 +348,12 @@ private fun ReadBody(tool: ToolItem, fetchedBytes: ByteArray?, onZoom: (ImageBit
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 120.dp, max = 260.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(0.75.dp, Kinoko.line2, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Kinoko.cyanLine, RoundedCornerShape(12.dp))
                         .clickable { onZoom(bmp) },
                 )
             }
-            Text("Tap image to inspect", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted)
+            Text("Tap image to inspect", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.cyan)
         }
         return
     }
@@ -392,8 +392,8 @@ private fun BashBody(tool: ToolItem, copyPayload: String) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Kinoko.night, RoundedCornerShape(10.dp))
-            .border(0.75.dp, Kinoko.line, RoundedCornerShape(10.dp))
+            .background(Kinoko.codeBg, RoundedCornerShape(12.dp))
+            .border(1.dp, Kinoko.line, RoundedCornerShape(12.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -404,7 +404,7 @@ private fun BashBody(tool: ToolItem, copyPayload: String) {
                     fontFamily = StudioMono,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
-                    color = Kinoko.brassHi,
+                    color = Kinoko.cyan,
                     modifier = Modifier.weight(1f),
                 )
                 CopyMark(copyPayload, Modifier.size(22.dp), icon = 13.dp)
@@ -415,13 +415,13 @@ private fun BashBody(tool: ToolItem, copyPayload: String) {
             val all = remember(out) { out.take(24_000).lines() }
             val limit = 14
             val shown = if (showAll || all.size <= limit) all else all.take(limit)
-            val styled = remember(shown) { ansi(shown, ground = Kinoko.night) }
+            val styled = remember(shown) { ansi(shown, ground = Kinoko.codeBg) }
             Text(
                 styled,
                 fontFamily = StudioMono,
                 fontSize = 11.5.sp,
                 lineHeight = 16.5.sp,
-                color = if (tool.failed) Kinoko.rust else Kinoko.text2,
+                color = if (tool.failed) Kinoko.coral else Kinoko.text2,
                 softWrap = false,
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             )
@@ -430,7 +430,8 @@ private fun BashBody(tool: ToolItem, copyPayload: String) {
                     "Show ${all.size - limit} more lines",
                     fontFamily = StudioMono,
                     fontSize = 11.5.sp,
-                    color = Kinoko.brass,
+                    fontWeight = FontWeight.Bold,
+                    color = Kinoko.lavender,
                     modifier = Modifier.clickable { showAll = true }.padding(top = 2.dp),
                 )
             }
@@ -448,11 +449,11 @@ private fun TodoBody(tool: ToolItem) {
                 Box(
                     Modifier
                         .padding(top = 5.dp)
-                        .size(7.dp)
+                        .size(8.dp)
                         .background(
                             when {
-                                done -> Kinoko.sage
-                                active -> Kinoko.amber
+                                done -> Kinoko.mint
+                                active -> Kinoko.honey
                                 else -> Kinoko.faint
                             },
                             CircleShape,
@@ -480,8 +481,8 @@ private fun GenericBody(tool: ToolItem, copyPayload: String) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Kinoko.night, RoundedCornerShape(10.dp))
-            .border(0.75.dp, Kinoko.line, RoundedCornerShape(10.dp))
+            .background(Kinoko.codeBg, RoundedCornerShape(12.dp))
+            .border(1.dp, Kinoko.line, RoundedCornerShape(12.dp))
             .padding(10.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -489,7 +490,7 @@ private fun GenericBody(tool: ToolItem, copyPayload: String) {
                 tool.pattern?.let { "matches for \"$it\"" } ?: "${all.size} lines",
                 fontFamily = StudioMono,
                 fontSize = 11.sp,
-                color = Kinoko.muted,
+                color = Kinoko.peach,
                 modifier = Modifier.weight(1f),
             )
             CopyMark(copyPayload, Modifier.size(22.dp), icon = 13.dp)
@@ -499,7 +500,7 @@ private fun GenericBody(tool: ToolItem, copyPayload: String) {
             fontFamily = StudioMono,
             fontSize = 11.5.sp,
             lineHeight = 16.5.sp,
-            color = if (tool.failed) Kinoko.rust else Kinoko.text2,
+            color = if (tool.failed) Kinoko.coral else Kinoko.text2,
             softWrap = false,
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         )
@@ -508,7 +509,8 @@ private fun GenericBody(tool: ToolItem, copyPayload: String) {
                 "Show ${all.size - limit} more lines",
                 fontFamily = StudioMono,
                 fontSize = 11.5.sp,
-                color = Kinoko.brass,
+                fontWeight = FontWeight.Bold,
+                color = Kinoko.peach,
                 modifier = Modifier.clickable { showAll = true }.padding(top = 6.dp),
             )
         }
@@ -522,7 +524,7 @@ private fun OutputSnippet(output: String, failed: Boolean) {
         fontFamily = StudioMono,
         fontSize = 12.sp,
         lineHeight = 17.sp,
-        color = if (failed) Kinoko.rust else Kinoko.text2,
+        color = if (failed) Kinoko.coral else Kinoko.text2,
     )
 }
 
@@ -539,8 +541,8 @@ private fun CodePane(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Kinoko.night, RoundedCornerShape(10.dp))
-            .border(0.75.dp, Kinoko.line, RoundedCornerShape(10.dp))
+            .background(Kinoko.codeBg, RoundedCornerShape(12.dp))
+            .border(1.dp, Kinoko.line, RoundedCornerShape(12.dp))
             .padding(vertical = 8.dp),
     ) {
         Row(
@@ -578,7 +580,8 @@ private fun CodePane(
                 "Show $moreCount more lines",
                 fontFamily = StudioMono,
                 fontSize = 11.5.sp,
-                color = Kinoko.brass,
+                fontWeight = FontWeight.Bold,
+                color = Kinoko.mint,
                 modifier = Modifier.clickable(onClick = onShowMore).padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }
@@ -593,7 +596,7 @@ private val STUDIO_KEYWORDS = setOf(
     "await", "export", "from", "true", "false", "null", "None", "Some", "Ok", "Err",
 )
 
-/** Lightweight Studio-palette tokenizer for code previews inside tool cards. */
+/** Kinoko Studio (:4200) botanical-psychedelic tokenizer: mint strings, honey numbers, peach keywords, cyan types, lavender annotations. */
 private fun highlightStudioLine(line: String): AnnotatedString = buildAnnotatedString {
     val trimmed = line.trimStart()
     if (trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("--")) {
@@ -610,7 +613,7 @@ private fun highlightStudioLine(line: String): AnnotatedString = buildAnnotatedS
                     if (line[j] == '\\' && j + 1 < line.length) j += 2 else j++
                 }
                 val end = (j + 1).coerceAtMost(line.length)
-                withStyle(SpanStyle(color = Kinoko.sage)) { append(line.substring(i, end)) }
+                withStyle(SpanStyle(color = Kinoko.mint)) { append(line.substring(i, end)) }
                 i = end
             }
             c == '/' && i + 1 < line.length && line[i + 1] == '/' -> {
@@ -620,7 +623,7 @@ private fun highlightStudioLine(line: String): AnnotatedString = buildAnnotatedS
             c.isDigit() && (i == 0 || !line[i - 1].isLetterOrDigit()) -> {
                 var j = i
                 while (j < line.length && (line[j].isLetterOrDigit() || line[j] == '_' || line[j] == '.')) j++
-                withStyle(SpanStyle(color = Kinoko.amber)) { append(line.substring(i, j)) }
+                withStyle(SpanStyle(color = Kinoko.honey)) { append(line.substring(i, j)) }
                 i = j
             }
             c.isLetter() || c == '_' || c == '@' -> {
@@ -628,9 +631,9 @@ private fun highlightStudioLine(line: String): AnnotatedString = buildAnnotatedS
                 while (j < line.length && (line[j].isLetterOrDigit() || line[j] == '_')) j++
                 val word = line.substring(i, j)
                 when {
-                    word.startsWith("@") -> withStyle(SpanStyle(color = Kinoko.brass)) { append(word) }
-                    word in STUDIO_KEYWORDS -> withStyle(SpanStyle(color = Kinoko.rust, fontWeight = FontWeight.Medium)) { append(word) }
-                    word[0].isUpperCase() -> withStyle(SpanStyle(color = Kinoko.brassHi)) { append(word) }
+                    word.startsWith("@") -> withStyle(SpanStyle(color = Kinoko.lavender)) { append(word) }
+                    word in STUDIO_KEYWORDS -> withStyle(SpanStyle(color = Kinoko.peach, fontWeight = FontWeight.SemiBold)) { append(word) }
+                    word[0].isUpperCase() -> withStyle(SpanStyle(color = Kinoko.cyan)) { append(word) }
                     else -> withStyle(SpanStyle(color = Kinoko.text)) { append(word) }
                 }
                 i = j

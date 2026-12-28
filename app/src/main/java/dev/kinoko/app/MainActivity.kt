@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -95,15 +96,41 @@ fun App(vm: HubCore) {
     BackHandler(screen == Screen.CHAT) { vm.close() }
     BackHandler(screen == Screen.PAIR && state.addingHost) { vm.cancelAddHost() }
     val blocks = remember(state.rendered) { Blocks(state.rendered, vm::render) }
-    val studioBackdrop = remember {
-        Brush.radialGradient(
-            colors = listOf(Color(0x18D2AD78), Color.Transparent),
-            center = Offset(900f, 0f),
-            radius = 1200f,
-        )
-    }
     CompositionLocalProvider(LocalBlocks provides blocks) {
-        Box(Modifier.fillMaxSize().background(Kinoko.night).background(studioBackdrop)) {
+        Box(Modifier.fillMaxSize().background(Kinoko.night)) {
+            // Kinoko Studio (:4200) ambient botanical radial auras: coral, lavender, mint, honey.
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x29FF5A5F), Color.Transparent),
+                        center = Offset(w * 0.14f, h * 0.10f),
+                        radius = w * 0.85f,
+                    ),
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x26C09EFF), Color.Transparent),
+                        center = Offset(w * 0.88f, h * 0.18f),
+                        radius = w * 0.90f,
+                    ),
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x216EE7A8), Color.Transparent),
+                        center = Offset(w * 0.80f, h * 0.85f),
+                        radius = w * 0.85f,
+                    ),
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(Color(0x1AFFD75F), Color.Transparent),
+                        center = Offset(w * 0.22f, h * 0.88f),
+                        radius = w * 0.78f,
+                    ),
+                )
+            }
             AnimatedContent(
                 screen,
                 transitionSpec = {

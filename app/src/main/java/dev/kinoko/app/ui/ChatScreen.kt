@@ -147,17 +147,22 @@ fun ChatScreen(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            Column {
+            Column(Modifier.background(Kinoko.night.copy(alpha = 0.78f))) {
                 TopAppBar(
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "back", tint = Kinoko.text2) } },
                     title = {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (agent != null) StateDot(agent.state)
+                                if (agent != null) {
+                                    StateDot(agent.state)
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
-                                    "  ${agent?.project ?: "session"}",
-                                    fontFamily = StudioSerif,
-                                    fontSize = 23.sp,
+                                    agent?.project ?: "session",
+                                    fontFamily = StudioSans,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    letterSpacing = (-0.3).sp,
                                     color = Kinoko.text,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -174,7 +179,7 @@ fun ChatScreen(
                                 },
                                 fontFamily = StudioMono,
                                 fontSize = 11.sp,
-                                color = if (connection !is Connection.Online) Kinoko.amber else Kinoko.muted,
+                                color = if (connection !is Connection.Online) Kinoko.honey else Kinoko.lavender,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -182,20 +187,20 @@ fun ChatScreen(
                     },
                     actions = {
                         if (speech) IconButton(onClick = onSpeaker) {
-                            if (speaker) Icon(Icons.AutoMirrored.Outlined.VolumeUp, "stop reading replies aloud", tint = Kinoko.brassHi)
+                            if (speaker) Icon(Icons.AutoMirrored.Outlined.VolumeUp, "stop reading replies aloud", tint = Kinoko.mint)
                             else Icon(Icons.AutoMirrored.Outlined.VolumeOff, "read replies aloud", tint = Kinoko.muted)
                         }
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "menu", tint = Kinoko.text2) }
-                            DropdownMenu(menu, { menu = false }, containerColor = Kinoko.raised) {
+                            DropdownMenu(menu, { menu = false }, containerColor = Kinoko.panel) {
                                 if (agent?.terminal == true) DropdownMenuItem(text = { Text("Runs in a terminal: stop it there", color = Kinoko.muted) }, onClick = { menu = false }, enabled = false)
-                                else DropdownMenuItem(text = { Text("Stop this agent", color = Kinoko.rust) }, onClick = { menu = false; onStop() })
+                                else DropdownMenuItem(text = { Text("Stop this agent", color = Kinoko.coral) }, onClick = { menu = false; onStop() })
                             }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
-                HorizontalDivider(color = Kinoko.line, thickness = 0.75.dp)
+                HorizontalDivider(color = Kinoko.line, thickness = 1.dp)
             }
         },
     ) { padding ->
@@ -220,8 +225,8 @@ fun ChatScreen(
                 ) {
                     SmallFloatingActionButton(
                         onClick = { follow = true; scope.launch { list.animateScrollToItem(t.items.size) } },
-                        containerColor = Kinoko.raised,
-                        contentColor = Kinoko.brassHi,
+                        containerColor = Kinoko.panel,
+                        contentColor = Kinoko.lavender,
                     ) {
                         Icon(Icons.Outlined.KeyboardArrowDown, "to the end")
                     }
@@ -236,14 +241,14 @@ fun ChatScreen(
                             "⚙ $shells ${if (shells == 1) "shell" else "shells"}",
                             fontFamily = StudioMono,
                             fontSize = 11.5.sp,
-                            color = Kinoko.amber,
-                            fontWeight = FontWeight.SemiBold,
+                            color = Kinoko.honey,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Kinoko.brassWash)
-                                .border(0.75.dp, Kinoko.brassLine, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Kinoko.honeyWash)
+                                .border(1.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
                                 .clickable { keyboard?.hide(); onCommand("jobs", "") }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -271,7 +276,7 @@ fun ChatScreen(
                     onCommand(c.name, "")
                 }
             }
-            refused?.let { Text(it, color = Kinoko.rust, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) }
+            refused?.let { Text(it, color = Kinoko.coral, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) }
             AttachmentChips(attachments) { attachments.remove(it) }
             Composer(
                 attach = {
@@ -315,19 +320,21 @@ private fun ChatItem(
     when (item) {
         is UserItem -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Column(horizontalAlignment = Alignment.End) {
-                if (item.steer) Text("steered mid-run", style = MaterialTheme.typography.labelSmall, color = Kinoko.brass)
+                if (item.steer) Text("steered mid-run", style = MaterialTheme.typography.labelSmall, color = Kinoko.honey)
                 Surface(
-                    shape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp),
-                    color = Kinoko.raised,
-                    border = BorderStroke(1.dp, Kinoko.brassLine),
+                    shape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, Kinoko.honeyLine),
                     modifier = Modifier.widthIn(max = 320.dp),
                 ) {
-                    Text(
-                        item.text + if (item.images > 0) "  🖼×${item.images}" else "",
-                        color = Kinoko.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
+                    Box(Modifier.background(Kinoko.card).background(Kinoko.userBubbleBrush)) {
+                        Text(
+                            item.text + if (item.images > 0) "  🖼×${item.images}" else "",
+                            color = Kinoko.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
@@ -344,8 +351,8 @@ private fun ChatItem(
             fontFamily = StudioMono,
             fontSize = 11.5.sp,
             color = when (item.tone) {
-                NoticeItem.Tone.ERROR -> Kinoko.rust
-                NoticeItem.Tone.WARN -> Kinoko.amber
+                NoticeItem.Tone.ERROR -> Kinoko.coral
+                NoticeItem.Tone.WARN -> Kinoko.honey
                 NoticeItem.Tone.INFO -> Kinoko.muted
             },
             textAlign = TextAlign.Center,
@@ -361,27 +368,28 @@ private fun Thinking(text: String, live: Boolean) {
         Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Kinoko.night2)
-            .border(0.75.dp, Kinoko.line, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(Kinoko.lavenderWash)
+            .border(1.dp, Kinoko.lavenderLine, RoundedCornerShape(12.dp))
             .clickable { open = !open }
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 11.dp, vertical = 8.dp)
             .animateContentSize(),
     ) {
         Text(
             if (live) "thinking…" else if (open) "thought ▾" else "thought ▸",
             fontFamily = StudioMono,
             fontSize = 11.sp,
-            color = if (live) Kinoko.brass else Kinoko.muted,
+            fontWeight = FontWeight.Bold,
+            color = Kinoko.lavender,
         )
         if (open || live) {
             Text(
                 text,
                 fontFamily = StudioSans,
                 fontStyle = FontStyle.Italic,
-                fontSize = 13.5.sp,
+                fontSize = 13.sp,
                 lineHeight = 19.sp,
-                color = Kinoko.muted,
+                color = Kinoko.text2,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -392,8 +400,8 @@ private fun Thinking(text: String, live: Boolean) {
 private fun Status(status: String?, queued: List<String>) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = Kinoko.brass)
-            Text("  ${status ?: "working"}…", fontFamily = StudioMono, fontSize = 11.5.sp, color = Kinoko.brass)
+            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = Kinoko.mint)
+            Text("  ${status ?: "working"}…", fontFamily = StudioMono, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Kinoko.mint)
         }
         for (q in queued) {
             Text("queued: $q", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -412,8 +420,8 @@ private fun Composer(
     onLater: () -> Unit,
     onAbort: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().background(Kinoko.night.copy(alpha = 0.94f))) {
-        HorizontalDivider(color = Kinoko.line, thickness = 0.75.dp)
+    Column(Modifier.fillMaxWidth().background(Kinoko.night.copy(alpha = 0.90f))) {
+        HorizontalDivider(color = Kinoko.line, thickness = 1.dp)
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -429,13 +437,13 @@ private fun Composer(
                     .border(1.dp, Kinoko.line2, RoundedCornerShape(24.dp)),
                 shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Kinoko.panel,
-                    unfocusedContainerColor = Kinoko.panel,
+                    focusedContainerColor = Kinoko.inputBg,
+                    unfocusedContainerColor = Kinoko.inputBg,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                     focusedTextColor = Kinoko.text,
                     unfocusedTextColor = Kinoko.text,
-                    cursorColor = Kinoko.brass,
+                    cursorColor = Kinoko.lavender,
                 ),
             )
             Spacer(Modifier.width(8.dp))
@@ -444,9 +452,9 @@ private fun Composer(
                     onClick = onAbort,
                     modifier = Modifier.size(50.dp),
                     shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Kinoko.rust),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Kinoko.coral),
                 ) {
-                    Icon(Icons.Filled.Stop, "stop the run", tint = Kinoko.night)
+                    Icon(Icons.Filled.Stop, "stop the run", tint = Kinoko.onAccent)
                 }
                 if (ready) {
                     Spacer(Modifier.width(6.dp))
@@ -455,7 +463,7 @@ private fun Composer(
                             onClick = onSend,
                             modifier = Modifier.size(50.dp),
                             shape = CircleShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Kinoko.brassHi),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Kinoko.honey),
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.Send, "steer", tint = Kinoko.night)
                         }
@@ -469,18 +477,15 @@ private fun Composer(
                     }
                 }
             } else {
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = ready,
-                    modifier = Modifier.size(50.dp),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = Kinoko.brass,
-                        disabledContainerColor = Kinoko.raised,
-                        disabledContentColor = Kinoko.faint,
-                    ),
+                Box(
+                    Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .then(if (ready) Modifier.background(Kinoko.primaryBrush) else Modifier.background(Kinoko.panel))
+                        .clickable(enabled = ready, onClick = onSend),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, "send", tint = if (ready) Kinoko.night else Kinoko.faint)
+                    Icon(Icons.AutoMirrored.Outlined.Send, "send", tint = if (ready) Kinoko.onAccent else Kinoko.faint)
                 }
             }
         }

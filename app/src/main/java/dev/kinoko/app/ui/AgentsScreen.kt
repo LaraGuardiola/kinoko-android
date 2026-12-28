@@ -47,7 +47,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +69,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -104,25 +105,40 @@ fun ago(ms: Long): String {
 fun ConnectionDot(connection: Connection) {
     val color by animateColorAsState(
         when (connection) {
-            is Connection.Online -> Kinoko.sage
-            is Connection.Connecting -> Kinoko.amber
-            else -> Kinoko.rust
+            is Connection.Online -> Kinoko.mint
+            is Connection.Connecting -> Kinoko.honey
+            else -> Kinoko.coral
         },
         label = "connection",
     )
-    Box(Modifier.size(8.dp).background(color, CircleShape))
+    Box(
+        Modifier
+            .size(12.dp)
+            .background(color.copy(alpha = 0.22f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(7.dp).background(color, CircleShape))
+    }
 }
 
 @Composable
 fun StateDot(state: AgentState) {
-    val pulse = rememberInfiniteTransition(label = "pulse").animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "alpha")
+    val pulse = rememberInfiniteTransition(label = "pulse").animateFloat(0.4f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "alpha")
     val color = when (state) {
-        AgentState.RUNNING -> Kinoko.brass
-        AgentState.IDLE -> Kinoko.sage
-        AgentState.STARTING -> Kinoko.amber
+        AgentState.RUNNING -> Kinoko.coral
+        AgentState.IDLE -> Kinoko.mint
+        AgentState.STARTING -> Kinoko.honey
         AgentState.EXITED -> Kinoko.faint
     }
-    Box(Modifier.size(9.dp).alpha(if (state == AgentState.RUNNING || state == AgentState.STARTING) pulse.value else 1f).background(color, CircleShape))
+    Box(
+        Modifier
+            .size(14.dp)
+            .alpha(if (state == AgentState.RUNNING || state == AgentState.STARTING) pulse.value else 1f)
+            .background(color.copy(alpha = if (state == AgentState.EXITED) 0.12f else 0.24f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(8.dp).background(color, CircleShape))
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -158,18 +174,27 @@ fun AgentsScreen(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            Column {
+            Column(Modifier.background(Kinoko.night.copy(alpha = 0.72f))) {
                 TopAppBar(
                     title = {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Kinoko", fontFamily = StudioSerif, fontSize = 30.sp, color = Kinoko.text)
-                                Mushroom(profile, Modifier.padding(start = 6.dp).size(34.dp))
+                                Text(
+                                    "Kinoko",
+                                    style = TextStyle(
+                                        fontFamily = StudioSans,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 26.sp,
+                                        letterSpacing = (-0.7).sp,
+                                        brush = Kinoko.brandBrush,
+                                    ),
+                                )
+                                Mushroom(profile, Modifier.padding(start = 6.dp).size(32.dp))
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 ConnectionDot(connection)
                                 Text(
-                                    "  " + when (connection) {
+                                    " " + when (connection) {
                                         is Connection.Online -> if (connection.local) "$host · LAN" else host
                                         is Connection.Connecting -> "connecting…"
                                         Connection.Unpaired -> "this phone is no longer paired"
@@ -177,7 +202,7 @@ fun AgentsScreen(
                                     },
                                     fontFamily = StudioMono,
                                     fontSize = 11.sp,
-                                    color = Kinoko.muted,
+                                    color = if (connection is Connection.Online) Kinoko.mint else Kinoko.muted,
                                 )
                             }
                         }
@@ -185,13 +210,13 @@ fun AgentsScreen(
                     actions = {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "menu", tint = Kinoko.text2) }
-                            DropdownMenu(menu, { menu = false }, containerColor = Kinoko.raised) {
+                            DropdownMenu(menu, { menu = false }, containerColor = Kinoko.panel) {
                                 DropdownMenuItem(
-                                    text = { Text("Add another PC", color = Kinoko.brassHi) },
+                                    text = { Text("Add another PC", color = Kinoko.lavender, fontWeight = FontWeight.SemiBold) },
                                     onClick = { menu = false; onAddHost() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Forget this computer", color = Kinoko.rust) },
+                                    text = { Text("Forget this computer", color = Kinoko.coral) },
                                     onClick = { menu = false; onForget() },
                                 )
                                 if (bloodVersion.isNotBlank()) {
@@ -209,40 +234,66 @@ fun AgentsScreen(
                 if (hosts.isNotEmpty()) {
                     HostStrip(hosts, connections, selectedHostId, onSelectHost, onAddHost)
                 }
-                HorizontalDivider(color = Kinoko.line, thickness = 0.75.dp)
+                HorizontalDivider(color = Kinoko.line, thickness = 1.dp)
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { sheet = true; onLoadProjects() },
-                containerColor = Kinoko.brass,
-                contentColor = Kinoko.night,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(Icons.Outlined.Add, null) },
-                text = { Text("New session", fontFamily = StudioSans, fontWeight = FontWeight.SemiBold) },
-            )
+            Row(
+                Modifier
+                    .shadow(14.dp, RoundedCornerShape(16.dp), ambientColor = Kinoko.coral, spotColor = Kinoko.coral)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Kinoko.primaryBrush)
+                    .clickable { sheet = true; onLoadProjects() }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Add, null, tint = Kinoko.onAccent, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "New session",
+                    fontFamily = StudioSans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Kinoko.onAccent,
+                )
+            }
         },
     ) { padding ->
         if (visibleAgents.isEmpty()) {
             Column(
-                Modifier.fillMaxSize().padding(padding).padding(32.dp),
+                Modifier.fillMaxSize().padding(padding).padding(28.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("No sessions running", fontFamily = StudioSerif, fontSize = 26.sp, color = Kinoko.text)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Start one in any project or open kinoko in a terminal — every paired PC appears here.",
-                    color = Kinoko.muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Kinoko.card)
+                        .background(Kinoko.heroBrush)
+                        .border(1.dp, Kinoko.line2, RoundedCornerShape(22.dp))
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "No sessions running",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Kinoko.text,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Start one in any project or open kinoko in a terminal — every paired PC appears here.",
+                        color = Kinoko.text2,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         } else {
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(14.dp, 12.dp, 14.dp, 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 items(visibleAgents, key = { it.globalKey }) { agent ->
                     var actions by remember { mutableStateOf(false) }
@@ -255,9 +306,9 @@ fun AgentsScreen(
                                 onLongClick = { actions = true },
                             ),
                         )
-                        DropdownMenu(actions, { actions = false }, containerColor = Kinoko.raised) {
+                        DropdownMenu(actions, { actions = false }, containerColor = Kinoko.panel) {
                             if (agent.terminal) DropdownMenuItem(text = { Text("Runs in a terminal: stop it there", color = Kinoko.muted) }, onClick = { actions = false }, enabled = false)
-                            else DropdownMenuItem(text = { Text("Stop this session", color = Kinoko.rust) }, onClick = { actions = false; onStop(agent.globalKey) })
+                            else DropdownMenuItem(text = { Text("Stop this session", color = Kinoko.coral) }, onClick = { actions = false; onStop(agent.globalKey) })
                         }
                     }
                 }
@@ -265,7 +316,7 @@ fun AgentsScreen(
         }
     }
     if (sheet) {
-        ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = Kinoko.panel) {
+        ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = Kinoko.night2) {
             NewAgent(projects, projectsLoading, folders, onFolders) { cwd, session ->
                 sheet = false
                 onStart(cwd, session)
@@ -311,15 +362,15 @@ private fun HostStrip(
         Row(
             Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(Kinoko.panel)
-                .border(0.75.dp, Kinoko.line2, RoundedCornerShape(999.dp))
+                .background(Kinoko.lavenderWash)
+                .border(1.dp, Kinoko.lavenderLine, RoundedCornerShape(999.dp))
                 .clickable(onClick = onAddHost)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Add, "add pc", tint = Kinoko.brass, modifier = Modifier.size(13.dp))
+            Icon(Icons.Outlined.Add, "add pc", tint = Kinoko.lavender, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(4.dp))
-            Text("PC", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.brass)
+            Text("PC", fontFamily = StudioMono, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Kinoko.lavender)
         }
     }
 }
@@ -331,27 +382,29 @@ private fun HostChip(
     connection: Connection?,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) Kinoko.brassWash else Kinoko.panel)
-            .border(0.75.dp, if (selected) Kinoko.brassLine else Kinoko.line, RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val shape = RoundedCornerShape(999.dp)
+    val base = Modifier
+        .clip(shape)
+        .then(
+            if (selected) Modifier.background(Kinoko.activeNavBrush).border(1.dp, Kinoko.coralLine, shape)
+            else Modifier.background(Kinoko.card).border(1.dp, Kinoko.line, shape),
+        )
+        .clickable(onClick = onClick)
+        .padding(horizontal = 11.dp, vertical = 5.dp)
+    Row(base, verticalAlignment = Alignment.CenterVertically) {
         if (connection != null) {
             ConnectionDot(connection)
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
         } else {
-            Icon(Icons.Outlined.Computer, null, tint = if (selected) Kinoko.brassHi else Kinoko.muted, modifier = Modifier.size(13.dp))
+            Icon(Icons.Outlined.Computer, null, tint = if (selected) Kinoko.coral else Kinoko.muted, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(5.dp))
         }
         Text(
             label,
             fontFamily = StudioMono,
             fontSize = 11.sp,
-            color = if (selected) Kinoko.brassHi else Kinoko.text2,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Kinoko.text else Kinoko.text2,
         )
     }
 }
@@ -359,25 +412,31 @@ private fun HostChip(
 @Composable
 private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
     val active = agent.state == AgentState.RUNNING
+    val shape = RoundedCornerShape(18.dp)
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Kinoko.panel,
-        border = BorderStroke(1.dp, if (active) Kinoko.brassLine else Kinoko.line),
+        shape = shape,
+        color = Kinoko.card,
+        border = BorderStroke(1.dp, if (active) Kinoko.coralLine else Kinoko.line),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(15.dp),
+            Modifier
+                .fillMaxWidth()
+                .then(if (active) Modifier.background(Kinoko.activeSessionBrush) else Modifier)
+                .padding(15.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StateDot(agent.state)
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agent.project,
-                            fontFamily = StudioSerif,
-                            fontSize = 21.sp,
+                            fontFamily = StudioSans,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            letterSpacing = (-0.3).sp,
                             color = Kinoko.text,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -385,7 +444,7 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                         )
                         if (agent.terminal) {
                             Spacer(Modifier.width(7.dp))
-                            Icon(Icons.Outlined.Terminal, "in a terminal", tint = Kinoko.brass, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Outlined.Terminal, "in a terminal", tint = Kinoko.cyan, modifier = Modifier.size(15.dp))
                         }
                         if (showHost && agent.hostName.isNotBlank()) {
                             Spacer(Modifier.width(6.dp))
@@ -393,10 +452,12 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                                 agent.hostName,
                                 fontFamily = StudioMono,
                                 fontSize = 10.sp,
-                                color = Kinoko.brassHi,
+                                fontWeight = FontWeight.Bold,
+                                color = Kinoko.lavender,
                                 modifier = Modifier
-                                    .background(Kinoko.brassWash, RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    .background(Kinoko.lavenderWash, RoundedCornerShape(999.dp))
+                                    .border(0.75.dp, Kinoko.lavenderLine, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 7.dp, vertical = 1.dp),
                             )
                         }
                     }
@@ -405,14 +466,17 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                             "⚙ $n",
                             fontFamily = StudioMono,
                             fontSize = 11.sp,
-                            color = Kinoko.amber,
-                            fontWeight = FontWeight.SemiBold,
+                            color = Kinoko.honey,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(Kinoko.honeyWash, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(ago(agent.activity), fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.faint)
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     agent.title ?: if (agent.state == AgentState.EXITED) agent.error ?: "exited" else "new conversation",
                     color = if (agent.title != null) Kinoko.text2 else Kinoko.muted,
@@ -420,24 +484,46 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Text(
-                    listOf(
-                        agent.harness ?: if (agent.terminal) "terminal" else "",
-                        agent.modelName,
-                        when (agent.state) {
-                            AgentState.RUNNING -> "working"
-                            AgentState.IDLE -> "waiting for you"
-                            AgentState.STARTING -> "starting"
-                            AgentState.EXITED -> "exited"
-                        },
-                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                    fontFamily = StudioMono,
-                    fontSize = 11.sp,
-                    color = Kinoko.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 5.dp),
-                )
+                Row(
+                    Modifier.padding(top = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val harnessLabel = agent.harness ?: if (agent.terminal) "terminal" else null
+                    if (!harnessLabel.isNullOrBlank()) {
+                        Text(
+                            harnessLabel,
+                            fontFamily = StudioMono,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Kinoko.cyan,
+                            modifier = Modifier
+                                .background(Kinoko.cyanWash, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, Kinoko.cyanLine, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                    val statusLabel = when (agent.state) {
+                        AgentState.RUNNING -> "working"
+                        AgentState.IDLE -> "waiting"
+                        AgentState.STARTING -> "starting"
+                        AgentState.EXITED -> "exited"
+                    }
+                    val statusColor = when (agent.state) {
+                        AgentState.RUNNING -> Kinoko.coral
+                        AgentState.IDLE -> Kinoko.mint
+                        AgentState.STARTING -> Kinoko.honey
+                        AgentState.EXITED -> Kinoko.faint
+                    }
+                    Text(
+                        listOf(agent.modelName, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                        fontFamily = StudioMono,
+                        fontSize = 11.sp,
+                        color = if (active) statusColor else Kinoko.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -469,56 +555,64 @@ private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incomin
     }
     val goTo = { folder: String -> query = TextFieldValue("$folder/", TextRange(folder.length + 1)) }
     Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-        Text("Start a session in…", fontFamily = StudioSerif, fontSize = 24.sp, color = Kinoko.text, modifier = Modifier.padding(bottom = 12.dp))
+        Text("Start a session in…", style = MaterialTheme.typography.titleLarge, color = Kinoko.text, modifier = Modifier.padding(bottom = 12.dp))
         OutlinedTextField(
             query,
             { query = it },
             singleLine = true,
             placeholder = { Text("Search, or a path: ~/Projects/…", color = Kinoko.faint) },
-            leadingIcon = { Icon(if (path) Icons.Outlined.Folder else Icons.Outlined.Search, null, tint = Kinoko.muted) },
+            leadingIcon = { Icon(if (path) Icons.Outlined.Folder else Icons.Outlined.Search, null, tint = Kinoko.lavender) },
             trailingIcon = { if (typed.isNotEmpty()) IconButton(onClick = { query = TextFieldValue("") }) { Icon(Icons.Outlined.Close, "clear", tint = Kinoko.muted) } },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = if (path) ImeAction.Go else ImeAction.Search),
             keyboardActions = KeyboardActions(onGo = { if (isFolder(typed, folders?.folders.orEmpty())) onStart(typed, null) }),
             shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Kinoko.brass, unfocusedBorderColor = Kinoko.line2, cursorColor = Kinoko.brass, focusedTextColor = Kinoko.text, unfocusedTextColor = Kinoko.text),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Kinoko.inputBg,
+                unfocusedContainerColor = Kinoko.inputBg,
+                focusedBorderColor = Kinoko.lavender,
+                unfocusedBorderColor = Kinoko.line2,
+                cursorColor = Kinoko.lavender,
+                focusedTextColor = Kinoko.text,
+                unfocusedTextColor = Kinoko.text,
+            ),
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         if (path) {
             val found = folders?.takeIf { it.path == typed }?.folders.orEmpty()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (folders?.path == typed && isFolder(typed, found)) item(key = "here") {
-                    Row(Modifier.fillMaxWidth().background(Kinoko.raised, RoundedCornerShape(14.dp)).border(0.75.dp, Kinoko.brassLine, RoundedCornerShape(14.dp)).clickable { onStart(typed, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.PlayArrow, null, tint = Kinoko.brass)
+                    Row(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(14.dp)).border(1.dp, Kinoko.coralLine, RoundedCornerShape(14.dp)).clickable { onStart(typed, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.PlayArrow, null, tint = Kinoko.coral)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Start here", fontWeight = FontWeight.SemiBold, color = Kinoko.text)
+                            Text("Start here", fontWeight = FontWeight.Bold, color = Kinoko.text)
                             Text(typed, fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 items(found, key = { it }) { folder ->
                     Row(Modifier.fillMaxWidth().clickable { goTo(folder) }.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Folder, null, tint = Kinoko.muted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Folder, null, tint = Kinoko.honey, modifier = Modifier.size(18.dp))
                         Text(folder.substringAfterLast('/'), color = Kinoko.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
-                        IconButton(onClick = { onStart(folder, null) }) { Icon(Icons.Outlined.PlayArrow, "start in $folder", tint = Kinoko.brass) }
+                        IconButton(onClick = { onStart(folder, null) }) { Icon(Icons.Outlined.PlayArrow, "start in $folder", tint = Kinoko.mint) }
                     }
                 }
             }
             return@Column
         }
-        if (loading && projects.isEmpty()) CircularProgressIndicator(color = Kinoko.brass, modifier = Modifier.align(Alignment.CenterHorizontally).padding(24.dp))
+        if (loading && projects.isEmpty()) CircularProgressIndicator(color = Kinoko.lavender, modifier = Modifier.align(Alignment.CenterHorizontally).padding(24.dp))
         val shown = matching(projects, typed)
         if (typed.isNotBlank() && shown.isEmpty()) Text("No project matches. A path starting with / or ~ starts anywhere.", color = Kinoko.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(shown, key = { it.cwd }) { project ->
-                Column(Modifier.fillMaxWidth().background(Kinoko.raised, RoundedCornerShape(14.dp)).border(0.75.dp, Kinoko.line, RoundedCornerShape(14.dp))) {
+                Column(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(15.dp)).border(1.dp, Kinoko.line, RoundedCornerShape(15.dp))) {
                     Row(Modifier.fillMaxWidth().clickable { onStart(project.cwd, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(project.name, fontWeight = FontWeight.SemiBold, color = Kinoko.text)
+                            Text(project.name, fontWeight = FontWeight.Bold, color = Kinoko.text)
                             Text(project.cwd, fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (project.sessions.isNotEmpty()) {
-                            IconButton(onClick = { expanded = if (expanded == project.cwd) null else project.cwd }) { Icon(Icons.Outlined.History, "resume", tint = Kinoko.muted) }
+                            IconButton(onClick = { expanded = if (expanded == project.cwd) null else project.cwd }) { Icon(Icons.Outlined.History, "resume", tint = Kinoko.lavender) }
                         }
                         Icon(Icons.Outlined.ChevronRight, null, tint = Kinoko.muted)
                     }

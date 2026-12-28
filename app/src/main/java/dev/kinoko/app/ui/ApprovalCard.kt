@@ -1,6 +1,8 @@
 package dev.kinoko.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,24 +33,43 @@ fun ApprovalCard(approval: Approval, onAnswer: (allow: Boolean, remember: Boolea
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 4.dp)
-            .background(Kinoko.panel, RoundedCornerShape(16.dp))
+            .background(Kinoko.panel, RoundedCornerShape(18.dp))
+            .border(1.dp, Kinoko.honeyLine, RoundedCornerShape(18.dp))
             .padding(14.dp),
     ) {
-        Text("Approval required", fontFamily = StudioSerif, fontSize = 20.sp, color = Kinoko.brassHi)
+        Text("Approval required", fontFamily = StudioSans, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Kinoko.honey)
         Text(approval.reason, fontFamily = StudioMono, fontSize = 11.5.sp, color = Kinoko.muted, modifier = Modifier.padding(top = 2.dp))
         Text(
             approval.command,
             fontFamily = StudioMono,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
-            color = Kinoko.text,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).background(Kinoko.night, RoundedCornerShape(10.dp)).heightIn(max = 140.dp)
-                .verticalScroll(rememberScrollState()).padding(10.dp),
+            color = Kinoko.cyan,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+                .background(Kinoko.codeBg, RoundedCornerShape(12.dp))
+                .border(1.dp, Kinoko.line, RoundedCornerShape(12.dp))
+                .heightIn(max = 140.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { onAnswer(true, false) }, colors = ButtonDefaults.buttonColors(containerColor = Kinoko.sage, contentColor = Kinoko.night)) { Text("Allow") }
-            OutlinedButton(onClick = { onAnswer(false, false) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = Kinoko.rust)) { Text("Deny") }
-            TextButton(onClick = { onAnswer(true, true) }, colors = ButtonDefaults.textButtonColors(contentColor = Kinoko.brassHi)) { Text("Session") }
+            Button(
+                onClick = { onAnswer(true, false) },
+                colors = ButtonDefaults.buttonColors(containerColor = Kinoko.mint, contentColor = Kinoko.night),
+                shape = RoundedCornerShape(11.dp),
+            ) { Text("Allow", fontWeight = FontWeight.Bold) }
+            OutlinedButton(
+                onClick = { onAnswer(false, false) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Kinoko.coral),
+                border = BorderStroke(1.dp, Kinoko.coralLine),
+                shape = RoundedCornerShape(11.dp),
+            ) { Text("Deny", fontWeight = FontWeight.SemiBold) }
+            TextButton(
+                onClick = { onAnswer(true, true) },
+                colors = ButtonDefaults.textButtonColors(contentColor = Kinoko.lavender),
+            ) { Text("Session", fontWeight = FontWeight.Bold) }
         }
     }
 }
