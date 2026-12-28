@@ -25,9 +25,11 @@ import dev.kinoko.app.data.pair
 import dev.kinoko.app.data.unpair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -54,6 +56,7 @@ data class UiState(
     val agents: List<AgentInfo> = emptyList(),
     val profile: String? = null,
     val projects: List<Project> = emptyList(),
+    val attachedHarnesses: List<String> = emptyList(),
     val projectsLoading: Boolean = false,
     val folders: Incoming.Folders? = null,
     /** Open agent globalKey (`hostId::agentId`). */
@@ -87,7 +90,13 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     private val clients = LinkedHashMap<String, HubClient>()
     private val clientJobs = LinkedHashMap<String, List<Job>>()
     private val agentsByHost = LinkedHashMap<String, List<AgentInfo>>()
+    private val attachedHarnessesByHost = LinkedHashMap<String, List<String>>()
     private val inflightImages = HashSet<String>()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val transcriptWorker = Dispatchers.Default.limitedParallelism(1)
+    private val workingTranscripts = HashMap<String, Transcript>()
+    private val dirtyTranscripts = HashSet<String>()
+    private var flushJob: Job? = null
 
     private val _connection = MutableStateFlow<Connection>(Connection.Offline)
     val connection: StateFlow<Connection> = _connection
@@ -163,9 +172,13 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         clientJobs.remove(hostId)?.forEach { it.cancel() }
         clients.remove(hostId)?.disconnect()
         agentsByHost.remove(hostId)
-        _state.update { it.copy(connections = it.connections - hostId) }
+        attachedHarnessesByHost.remove(hostId)
+        _state.update { it.copy(connections = it.connections - hostId, attachedHarnesses = currentAttachedHarnesses()) }
         recomputeConnection()
     }
+
+    private fun currentAttachedHarnesses(hostId: String? = activeHostId()): List<String> =
+        (hostId?.let { attachedHarnessesByHost[it] } ?: attachedHarnessesByHost.values.firstOrNull()).orEmpty()
 
     private fun mergeAllAgents(): List<AgentInfo> =
         agentsByHost.values.flatten().distinctBy { it.globalKey }.sortedByDescending { it.activity }
@@ -173,6 +186,29 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     private fun tagAgents(hostId: String, raw: List<AgentInfo>): List<AgentInfo> {
         val hostName = _state.value.hosts.firstOrNull { it.id == hostId }?.displayName ?: hostId
         return raw.distinctBy { it.id }.map { it.copy(hostId = hostId, hostName = hostName) }
+    }
+
+    private fun flushTranscriptsSoon() {
+        if (flushJob?.isActive == true) return
+        flushJob = viewModelScope.launch {
+            delay(40L)
+            flushTranscriptsNow()
+        }
+    }
+
+    private fun flushTranscriptsNow() {
+        flushJob?.cancel()
+        flushJob = null
+        val snapshot: Map<String, Transcript> = synchronized(workingTranscripts) {
+            if (dirtyTranscripts.isEmpty()) return
+            val map = HashMap<String, Transcript>(dirtyTranscripts.size)
+            for (k in dirtyTranscripts) workingTranscripts[k]?.let { map[k] = it }
+            dirtyTranscripts.clear()
+            map
+        }
+        if (snapshot.isNotEmpty()) {
+            _state.update { it.copy(transcripts = it.transcripts + snapshot) }
+        }
     }
 
     private fun receive(hostId: String, msg: Incoming) {
@@ -192,7 +228,14 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                     }
                 }
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
-                _state.update { it.copy(agents = mergeAllAgents(), profile = msg.profile ?: it.profile) }
+                attachedHarnessesByHost[hostId] = msg.attachedHarnesses
+                _state.update {
+                    it.copy(
+                        agents = mergeAllAgents(),
+                        profile = msg.profile ?: it.profile,
+                        attachedHarnesses = currentAttachedHarnesses(),
+                    )
+                }
             }
             is Incoming.Profile -> _state.update { it.copy(profile = msg.name) }
             is Incoming.Agents -> {
@@ -204,27 +247,62 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 answered(prev, merged).forEach(notifier::answered)
                 _state.update { it.copy(agents = merged) }
             }
-            is Incoming.Projects -> _state.update { it.copy(projects = msg.projects, projectsLoading = false) }
+            is Incoming.Projects -> {
+                attachedHarnessesByHost[hostId] = msg.harnesses
+                _state.update {
+                    it.copy(
+                        projects = msg.projects,
+                        attachedHarnesses = currentAttachedHarnesses(hostId),
+                        projectsLoading = false,
+                    )
+                }
+            }
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
             is Incoming.History -> {
                 val gk = hostKey(hostId, msg.agent)
-                _state.update {
-                    val running = msg.info?.state == AgentState.RUNNING
-                    it.copy(transcripts = it.transcripts + (gk to Transcript.of(msg.messages, msg.live, running)))
+                val running = msg.info?.state == AgentState.RUNNING
+                viewModelScope.launch(transcriptWorker) {
+                    val built = Transcript.of(msg.messages, msg.live, running)
+                    synchronized(workingTranscripts) {
+                        workingTranscripts[gk] = built
+                        dirtyTranscripts.remove(gk)
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        _state.update { it.copy(transcripts = it.transcripts + (gk to built)) }
+                    }
                 }
             }
             is Incoming.Event -> {
                 val gk = hostKey(hostId, msg.agent)
                 val s = _state.value
                 if (s.speaker && s.speech && gk == s.open) reading.apply(msg.event).forEach(voice::read)
-                _state.update {
-                    val t = it.transcripts[gk] ?: Transcript()
-                    it.copy(transcripts = it.transcripts + (gk to t.apply(msg.event)))
+                val evType = msg.event.optString("type")
+                val isDelta = evType == "message_delta" || evType == "thinking_delta"
+                viewModelScope.launch(transcriptWorker) {
+                    val updated = synchronized(workingTranscripts) {
+                        val cur = workingTranscripts[gk] ?: _state.value.transcripts[gk] ?: Transcript()
+                        val next = cur.apply(msg.event)
+                        workingTranscripts[gk] = next
+                        dirtyTranscripts.add(gk)
+                        next
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (isDelta) flushTranscriptsSoon()
+                        else {
+                            synchronized(workingTranscripts) { dirtyTranscripts.remove(gk) }
+                            _state.update { it.copy(transcripts = it.transcripts + (gk to updated)) }
+                        }
+                    }
                 }
             }
             is Incoming.Ok -> msg.agent?.let { started ->
                 val gk = hostKey(hostId, started.id)
+                synchronized(workingTranscripts) { workingTranscripts[gk] = Transcript() }
                 _state.update { it.copy(open = gk, transcripts = it.transcripts + (gk to Transcript())) }
+                if (started.discovered) {
+                    attach(gk)
+                    loadCommands()
+                }
             }
             is Incoming.Commands -> {
                 val gk = hostKey(hostId, msg.agent)
@@ -236,10 +314,14 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 val r = msg.result
                 _state.update { it.copy(commandBusy = false) }
                 if (r.reset) {
+                    synchronized(workingTranscripts) { workingTranscripts.remove(gk); dirtyTranscripts.remove(gk) }
                     _state.update { it.copy(transcripts = it.transcripts - gk, panel = null, panelCommand = null) }
                     attach(gk)
                 }
-                if (r.clear) _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
+                if (r.clear) {
+                    synchronized(workingTranscripts) { workingTranscripts[gk] = Transcript(); dirtyTranscripts.remove(gk) }
+                    _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
+                }
                 if ((r.items != null || r.title != null) && !r.reset) _state.update { it.copy(panel = r) }
                 else {
                     _state.update { it.copy(panel = null, panelCommand = null) }
@@ -266,7 +348,7 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     fun cancelAddHost() = _state.update { it.copy(addingHost = false, pairingError = null) }
 
     fun selectHost(hostId: String?) {
-        _state.update { it.copy(selectedHostId = hostId) }
+        _state.update { it.copy(selectedHostId = hostId, attachedHarnesses = currentAttachedHarnesses(hostId ?: it.hosts.firstOrNull()?.id)) }
         recomputeConnection()
     }
 
@@ -361,9 +443,10 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
 
     fun findFolders(path: String, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "folders") { put("path", path) }
 
-    fun start(cwd: String, session: String? = null, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "start") {
+    fun start(cwd: String, session: String? = null, harness: String? = null, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "start") {
         put("cwd", cwd)
         if (session != null) put("session", session)
+        if (!harness.isNullOrBlank() && harness != "kinoko") put("harness", harness)
     }
 
     fun open(agentGlobalKey: String) {

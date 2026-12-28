@@ -42,15 +42,21 @@ data class AgentInfo(
     val approval: Approval? = null,
     /** Background shells running in it; null when none. */
     val jobs: Int? = null,
-    /** Session driver kind ("kinoko" | "pty" | "harness") for future universal terminals. */
+    /** Session driver kind ("kinoko" | "tmux" | "external" | "pty"). */
     val kind: String = "kinoko",
-    /** Harness label ("kinoko", "claude", "codex", "bash", "tmux", ...). */
+    /** Harness label ("kinoko", "opencode", "claude", "codex", "gemini", "bash", "tmux", ...). */
     val harness: String? = null,
+    /** Whether remote input (`prompt`/`abort`) is supported (false for observe-only external PTYs). */
+    val interactive: Boolean = true,
+    val pid: Long? = null,
+    val tty: String? = null,
+    val pane: String? = null,
     /** Which paired PC owns this agent (populated client-side for multi-PC views). */
     val hostId: String = "",
     val hostName: String = "",
 ) {
-    val terminal: Boolean get() = origin == "terminal"
+    val terminal: Boolean get() = origin == "terminal" || origin == "discovered"
+    val discovered: Boolean get() = origin == "discovered"
 
     /** Global unique key across multiple paired PCs. */
     val globalKey: String get() = if (hostId.isBlank()) id else "$hostId::$id"
@@ -77,6 +83,10 @@ data class AgentInfo(
             jobs = o.optInt("jobs", 0).takeIf { it > 0 },
             kind = o.optString("kind", "kinoko").ifBlank { "kinoko" },
             harness = o.optStringOrNull("harness"),
+            interactive = o.optBoolean("interactive", true),
+            pid = o.optLong("pid", 0L).takeIf { it > 0L },
+            tty = o.optStringOrNull("tty"),
+            pane = o.optStringOrNull("pane"),
             hostId = hostId,
             hostName = hostName,
         )
@@ -206,11 +216,12 @@ sealed interface Incoming {
         val lan: Lan? = null,
         val profile: String? = null,
         val hostName: String? = null,
+        val attachedHarnesses: List<String> = emptyList(),
     ) : Incoming
     /** The profile in use changed on the computer: its mushroom. */
     data class Profile(val name: String?) : Incoming
     data class Agents(val agents: List<AgentInfo>) : Incoming
-    data class Projects(val projects: List<Project>) : Incoming
+    data class Projects(val projects: List<Project>, val harnesses: List<String> = emptyList()) : Incoming
     /** The folders that complete a typed path. */
     data class Folders(val path: String, val folders: List<String>) : Incoming
     data class History(val agent: String, val info: AgentInfo?, val messages: List<Message>, val live: List<JSONObject>) : Incoming
@@ -233,10 +244,14 @@ sealed interface Incoming {
                     Lan.from(o.optJSONObject("lan")),
                     o.optStringOrNull("profile"),
                     o.optJSONObject("host")?.optStringOrNull("name"),
+                    o.optJSONArray("attachedHarnesses").strings(),
                 )
                 "profile" -> Profile(o.optStringOrNull("profile"))
                 "agents" -> Agents(agents())
-                "projects" -> Projects(o.optJSONArray("projects").objects().map(Project::from))
+                "projects" -> Projects(
+                    o.optJSONArray("projects").objects().map(Project::from),
+                    o.optJSONArray("harnesses").strings(),
+                )
                 "folders" -> Folders(o.optString("path"), o.optJSONArray("folders")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList())
                 "history" -> History(
                     o.optString("agent"),
@@ -311,3 +326,5 @@ data class PairingLink(val url: String, val code: String, val lan: Lan? = null) 
 fun JSONObject.optStringOrNull(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null
 
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }

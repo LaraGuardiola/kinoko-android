@@ -394,7 +394,11 @@ private fun MarkdownBlock(block: Block, last: Boolean = false) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(Kinoko.muted, RoundedCornerShape(2.dp)))
             Text(inline(block.text), style = body.copy(fontStyle = FontStyle.Italic), color = Kinoko.muted, modifier = Modifier.padding(start = 10.dp))
         }
-        is Block.Code -> if (block.closed && block.raw.isNotEmpty()) DrawnBlock(block.raw, block.text) { CodeBlock(block.lang, block.text) } else CodeBlock(block.lang, block.text)
+        is Block.Code -> {
+            val isTerminal = block.lang.equals("console", ignoreCase = true) || block.lang.equals("terminal", ignoreCase = true)
+            if (!isTerminal && block.closed && block.raw.isNotEmpty()) DrawnBlock(block.raw, block.text) { CodeBlock(block.lang, block.text) }
+            else CodeBlock(block.lang, block.text)
+        }
         is Block.Math -> DrawnBlock(block.raw, block.tex) { Text(block.raw, style = body) }
         is Block.Tree -> if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("", block.raw) } else CodeBlock("", block.raw)
         is Block.Table -> if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("table", block.raw) } else CodeBlock("table", block.raw)

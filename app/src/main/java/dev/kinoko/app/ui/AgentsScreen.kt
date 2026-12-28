@@ -155,19 +155,30 @@ fun AgentsScreen(
     agents: List<AgentInfo>,
     profile: String?,
     projects: List<Project>,
+    attachedHarnesses: List<String> = emptyList(),
     projectsLoading: Boolean,
     folders: Incoming.Folders?,
     onFolders: (String) -> Unit,
     onOpen: (String) -> Unit,
     onStop: (String) -> Unit,
     onLoadProjects: () -> Unit,
-    onStart: (cwd: String, session: String?) -> Unit,
+    onStart: (cwd: String, session: String?, harness: String?) -> Unit,
     onForget: () -> Unit,
 ) {
     var sheet by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val visibleAgents = remember(agents, selectedHostId) {
+    var selectedHarness by remember { mutableStateOf<String?>(null) }
+    val hostAgents = remember(agents, selectedHostId) {
         if (selectedHostId == null) agents else agents.filter { it.hostId == selectedHostId }
+    }
+    val harnesses = remember(hostAgents) {
+        hostAgents.mapNotNull { it.harness?.lowercase()?.takeIf { h -> h.isNotBlank() } }.distinct()
+    }
+    LaunchedEffect(harnesses) {
+        if (selectedHarness != null && selectedHarness !in harnesses) selectedHarness = null
+    }
+    val visibleAgents = remember(hostAgents, selectedHarness) {
+        if (selectedHarness == null) hostAgents else hostAgents.filter { it.harness?.equals(selectedHarness, ignoreCase = true) == true }
     }
     val multiHost = hosts.size > 1
 
@@ -233,6 +244,9 @@ fun AgentsScreen(
                 )
                 if (hosts.isNotEmpty()) {
                     HostStrip(hosts, connections, selectedHostId, onSelectHost, onAddHost)
+                }
+                if (harnesses.size > 1) {
+                    HarnessStrip(harnesses, selectedHarness) { selectedHarness = it }
                 }
                 HorizontalDivider(color = Kinoko.line, thickness = 1.dp)
             }
@@ -317,9 +331,9 @@ fun AgentsScreen(
     }
     if (sheet) {
         ModalBottomSheet(onDismissRequest = { sheet = false }, containerColor = Kinoko.night2) {
-            NewAgent(projects, projectsLoading, folders, onFolders) { cwd, session ->
+            NewAgent(projects, attachedHarnesses, projectsLoading, folders, onFolders) { cwd, session, harness ->
                 sheet = false
-                onStart(cwd, session)
+                onStart(cwd, session, harness)
             }
         }
     }
@@ -409,6 +423,65 @@ private fun HostChip(
     }
 }
 
+private fun harnessColors(harness: String): Triple<Color, Color, Color> = when (harness.lowercase()) {
+    "opencode" -> Triple(Kinoko.mint, Kinoko.mintWash, Kinoko.mintLine)
+    "claude" -> Triple(Kinoko.coral, Kinoko.coralWash, Kinoko.coralLine)
+    "codex" -> Triple(Kinoko.lavender, Kinoko.lavenderWash, Kinoko.lavenderLine)
+    "gemini" -> Triple(Kinoko.honey, Kinoko.honeyWash, Kinoko.honeyLine)
+    "copilot", "crush", "pi", "aider" -> Triple(Kinoko.peach, Kinoko.peachWash, Kinoko.peachLine)
+    "bash", "zsh", "fish", "sh", "tmux" -> Triple(Kinoko.honey, Kinoko.honeyWash, Kinoko.honeyLine)
+    else -> Triple(Kinoko.cyan, Kinoko.cyanWash, Kinoko.cyanLine)
+}
+
+@Composable
+private fun HarnessStrip(
+    harnesses: List<String>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val allShape = RoundedCornerShape(999.dp)
+        Text(
+            "all",
+            fontFamily = StudioMono,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected == null) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected == null) Kinoko.text else Kinoko.muted,
+            modifier = Modifier
+                .clip(allShape)
+                .background(if (selected == null) Kinoko.soft else Color.Transparent)
+                .border(0.75.dp, if (selected == null) Kinoko.line2 else Kinoko.line, allShape)
+                .clickable { onSelect(null) }
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+        for (h in harnesses) {
+            val isSel = selected == h
+            val (fg, bg, line) = harnessColors(h)
+            val shape = RoundedCornerShape(999.dp)
+            Text(
+                h,
+                fontFamily = StudioMono,
+                fontSize = 10.5.sp,
+                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSel) fg else fg.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .clip(shape)
+                    .background(if (isSel) bg else Color.Transparent)
+                    .border(if (isSel) 1.dp else 0.75.dp, if (isSel) line else Kinoko.line, shape)
+                    .clickable { onSelect(if (isSel) null else h) }
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
     val active = agent.state == AgentState.RUNNING
@@ -491,16 +564,30 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                 ) {
                     val harnessLabel = agent.harness ?: if (agent.terminal) "terminal" else null
                     if (!harnessLabel.isNullOrBlank()) {
+                        val (hFg, hBg, hLine) = harnessColors(harnessLabel)
                         Text(
                             harnessLabel,
                             fontFamily = StudioMono,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Kinoko.cyan,
+                            color = hFg,
                             modifier = Modifier
-                                .background(Kinoko.cyanWash, RoundedCornerShape(999.dp))
-                                .border(0.75.dp, Kinoko.cyanLine, RoundedCornerShape(999.dp))
+                                .background(hBg, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, hLine, RoundedCornerShape(999.dp))
                                 .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (!agent.interactive) {
+                        Text(
+                            "OBS",
+                            fontFamily = StudioMono,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Kinoko.faint,
+                            modifier = Modifier
+                                .background(Kinoko.soft, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, Kinoko.line, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
                         )
                     }
                     val statusLabel = when (agent.state) {
@@ -515,8 +602,9 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                         AgentState.STARTING -> Kinoko.honey
                         AgentState.EXITED -> Kinoko.faint
                     }
+                    val modelText = agent.modelName.takeUnless { it.equals(harnessLabel, ignoreCase = true) }.orEmpty()
                     Text(
-                        listOf(agent.modelName, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(modelText, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
                         fontFamily = StudioMono,
                         fontSize = 11.sp,
                         color = if (active) statusColor else Kinoko.muted,
@@ -542,9 +630,26 @@ internal fun matching(projects: List<Project>, query: String): List<Project> {
 }
 
 @Composable
-private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incoming.Folders?, onFolders: (String) -> Unit, onStart: (String, String?) -> Unit) {
+private fun NewAgent(
+    projects: List<Project>,
+    attachedHarnesses: List<String>,
+    loading: Boolean,
+    folders: Incoming.Folders?,
+    onFolders: (String) -> Unit,
+    onStart: (String, String?, String?) -> Unit,
+) {
     var expanded by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf(TextFieldValue("")) }
+    var selectedHarness by remember { mutableStateOf("kinoko") }
+    LaunchedEffect(attachedHarnesses) {
+        if (selectedHarness != "kinoko" && selectedHarness !in attachedHarnesses) {
+            selectedHarness = "kinoko"
+        }
+    }
+    val harnessOptions = remember(attachedHarnesses) { listOf("kinoko") + attachedHarnesses }
+    val launch: (String, String?) -> Unit = { cwd, session ->
+        onStart(cwd, if (selectedHarness == "kinoko") session else null, selectedHarness)
+    }
     val typed = query.text
     val path = isPath(typed)
     LaunchedEffect(typed) {
@@ -555,7 +660,44 @@ private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incomin
     }
     val goTo = { folder: String -> query = TextFieldValue("$folder/", TextRange(folder.length + 1)) }
     Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-        Text("Start a session in…", style = MaterialTheme.typography.titleLarge, color = Kinoko.text, modifier = Modifier.padding(bottom = 12.dp))
+        Text(
+            if (selectedHarness == "kinoko") "Start a session in…" else "Start $selectedHarness in…",
+            style = MaterialTheme.typography.titleLarge,
+            color = Kinoko.text,
+            modifier = Modifier.padding(bottom = if (attachedHarnesses.isNotEmpty()) 10.dp else 12.dp),
+        )
+        if (attachedHarnesses.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (h in harnessOptions) {
+                    val isSel = selectedHarness == h
+                    val (fg, bg, line) = harnessColors(h)
+                    val shape = RoundedCornerShape(999.dp)
+                    Text(
+                        h,
+                        fontFamily = StudioMono,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSel) fg else Kinoko.muted,
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(if (isSel) bg else Kinoko.card)
+                            .border(if (isSel) 1.dp else 0.75.dp, if (isSel) line else Kinoko.line, shape)
+                            .clickable {
+                                selectedHarness = h
+                                if (h != "kinoko") expanded = null
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
         OutlinedTextField(
             query,
             { query = it },
@@ -564,7 +706,7 @@ private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incomin
             leadingIcon = { Icon(if (path) Icons.Outlined.Folder else Icons.Outlined.Search, null, tint = Kinoko.lavender) },
             trailingIcon = { if (typed.isNotEmpty()) IconButton(onClick = { query = TextFieldValue("") }) { Icon(Icons.Outlined.Close, "clear", tint = Kinoko.muted) } },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = if (path) ImeAction.Go else ImeAction.Search),
-            keyboardActions = KeyboardActions(onGo = { if (isFolder(typed, folders?.folders.orEmpty())) onStart(typed, null) }),
+            keyboardActions = KeyboardActions(onGo = { if (isFolder(typed, folders?.folders.orEmpty())) launch(typed, null) }),
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = Kinoko.inputBg,
@@ -578,14 +720,14 @@ private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incomin
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         if (path) {
-            val found = folders?.takeIf { it.path == typed }?.folders.orEmpty()
+            val found = folders?.takeIf { it.path == typed }?.folders.orEmpty().distinct()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (folders?.path == typed && isFolder(typed, found)) item(key = "here") {
-                    Row(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(14.dp)).border(1.dp, Kinoko.coralLine, RoundedCornerShape(14.dp)).clickable { onStart(typed, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(14.dp)).border(1.dp, Kinoko.coralLine, RoundedCornerShape(14.dp)).clickable { launch(typed, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.PlayArrow, null, tint = Kinoko.coral)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Start here", fontWeight = FontWeight.Bold, color = Kinoko.text)
+                            Text("Start $selectedHarness here", fontWeight = FontWeight.Bold, color = Kinoko.text)
                             Text(typed, fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -594,31 +736,31 @@ private fun NewAgent(projects: List<Project>, loading: Boolean, folders: Incomin
                     Row(Modifier.fillMaxWidth().clickable { goTo(folder) }.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Folder, null, tint = Kinoko.honey, modifier = Modifier.size(18.dp))
                         Text(folder.substringAfterLast('/'), color = Kinoko.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
-                        IconButton(onClick = { onStart(folder, null) }) { Icon(Icons.Outlined.PlayArrow, "start in $folder", tint = Kinoko.mint) }
+                        IconButton(onClick = { launch(folder, null) }) { Icon(Icons.Outlined.PlayArrow, "start $selectedHarness in $folder", tint = Kinoko.mint) }
                     }
                 }
             }
             return@Column
         }
         if (loading && projects.isEmpty()) CircularProgressIndicator(color = Kinoko.lavender, modifier = Modifier.align(Alignment.CenterHorizontally).padding(24.dp))
-        val shown = matching(projects, typed)
+        val shown = matching(projects, typed).distinctBy { it.cwd }
         if (typed.isNotBlank() && shown.isEmpty()) Text("No project matches. A path starting with / or ~ starts anywhere.", color = Kinoko.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(shown, key = { it.cwd }) { project ->
                 Column(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(15.dp)).border(1.dp, Kinoko.line, RoundedCornerShape(15.dp))) {
-                    Row(Modifier.fillMaxWidth().clickable { onStart(project.cwd, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { launch(project.cwd, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(project.name, fontWeight = FontWeight.Bold, color = Kinoko.text)
                             Text(project.cwd, fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (project.sessions.isNotEmpty()) {
+                        if (selectedHarness == "kinoko" && project.sessions.isNotEmpty()) {
                             IconButton(onClick = { expanded = if (expanded == project.cwd) null else project.cwd }) { Icon(Icons.Outlined.History, "resume", tint = Kinoko.lavender) }
                         }
                         Icon(Icons.Outlined.ChevronRight, null, tint = Kinoko.muted)
                     }
-                    if (expanded == project.cwd) {
+                    if (selectedHarness == "kinoko" && expanded == project.cwd) {
                         for (s in project.sessions) {
-                            Row(Modifier.fillMaxWidth().clickable { onStart(project.cwd, s.id) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                            Row(Modifier.fillMaxWidth().clickable { launch(project.cwd, s.id) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
                                 Text(s.title, color = Kinoko.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(ago(s.updated), fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.faint)
                             }
