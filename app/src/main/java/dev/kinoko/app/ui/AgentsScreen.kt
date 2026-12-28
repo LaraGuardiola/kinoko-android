@@ -426,8 +426,6 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                 .padding(15.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StateDot(agent.state)
-            Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -475,6 +473,8 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(ago(agent.activity), fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.faint)
+                    Spacer(Modifier.width(6.dp))
+                    StateDot(agent.state)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
