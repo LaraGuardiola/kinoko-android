@@ -31,8 +31,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -73,7 +75,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -142,16 +149,20 @@ fun ChatScreen(
     LaunchedEffect(list) {
         snapshotFlow { !list.canScrollForward && !list.isScrollInProgress }.collect { atEnd -> if (atEnd) follow = true }
     }
-    val tailBucket = remember(t.items) {
-        val last = t.items.lastOrNull()
-        when (last) {
-            is AssistantItem -> (last.text.length + last.thinking.length) / 24
-            is ToolItem -> (last.output?.length ?: 0) / 128
-            else -> 0
+    LaunchedEffect(list, follow) {
+        if (!follow) return@LaunchedEffect
+        snapshotFlow {
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            Triple(info.totalItemsCount, last?.index ?: -1, (last?.offset ?: 0) + (last?.size ?: 0))
+        }.collect { (total, _, _) ->
+            if (total > 0 && list.canScrollForward) {
+                list.scrollToItem(total - 1, 100_000)
+            }
         }
     }
-    LaunchedEffect(t.items.size, tailBucket, t.running, follow) {
-        if (follow && t.items.isNotEmpty()) list.scrollToItem(t.items.size)
+    LaunchedEffect(t.items.size, t.running, follow) {
+        if (follow && t.items.isNotEmpty()) list.scrollToItem(t.items.lastIndex, 100_000)
     }
 
     Scaffold(
@@ -229,23 +240,27 @@ fun ChatScreen(
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
-                    contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+                    contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(t.items, key = { it.key }, contentType = { it::class }) { item ->
                         ChatItem(item, agentKey, toolImages, onRequestToolImage)
                     }
-                    item(key = "end") { Spacer(Modifier.fillMaxWidth().height(12.dp)) }
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     !follow && list.canScrollForward,
-                    Modifier.align(Alignment.BottomEnd).padding(end = 15.dp, bottom = 12.dp),
+                    Modifier.align(Alignment.BottomEnd).padding(end = 15.dp, bottom = 10.dp),
                     enter = fadeIn(),
                     exit = fadeOut(),
                 ) {
                     Surface(
-                        onClick = { follow = true; scope.launch { list.animateScrollToItem(t.items.size) } },
+                        onClick = {
+                            follow = true
+                            scope.launch {
+                                if (t.items.isNotEmpty()) list.animateScrollToItem(t.items.lastIndex, 100_000)
+                            }
+                        },
                         modifier = Modifier.size(40.dp),
                         shape = CircleShape,
                         color = Kinoko.panel,
@@ -261,7 +276,7 @@ fun ChatScreen(
             }
             val shells = agent?.jobs
             AnimatedVisibility(t.running || shells != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.Top) {
                     Box(Modifier.weight(1f)) { if (t.running) Status(t.status, t.queued) }
                     if (shells != null) {
                         Text(
@@ -403,6 +418,7 @@ private fun ChatItem(
         }
         is AssistantItem -> Column(Modifier.fillMaxWidth()) {
             if (item.thinking.isNotBlank()) Thinking(item.thinking, item.streaming && item.text.isBlank())
+            if (item.thinking.isNotBlank() && item.text.isNotBlank()) Spacer(Modifier.height(8.dp))
             if (item.text.isNotBlank()) Markdown(if (item.streaming) closeOpen(item.text) else item.text, streaming = item.streaming)
         }
         is ToolItem -> {
@@ -427,10 +443,10 @@ private fun ChatItem(
 @Composable
 private fun Thinking(text: String, live: Boolean) {
     var open by remember { mutableStateOf(false) }
+    val scroll = rememberScrollState()
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Kinoko.lavenderWash)
             .border(1.dp, Kinoko.lavenderLine, RoundedCornerShape(12.dp))
@@ -445,7 +461,39 @@ private fun Thinking(text: String, live: Boolean) {
             fontWeight = FontWeight.Bold,
             color = Kinoko.lavender,
         )
-        if (open || live) {
+        if (live) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .height(247.dp)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        if (scroll.maxValue > 0) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.12f to Color.Black,
+                                    1f to Color.Black,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
+                    .verticalScroll(scroll, reverseScrolling = true),
+            ) {
+                Text(
+                    text,
+                    fontFamily = StudioSans,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = Kinoko.text2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (open) {
             Text(
                 text,
                 fontFamily = StudioSans,
