@@ -240,16 +240,22 @@ fun ChatScreen(
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     !follow && list.canScrollForward,
-                    Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                    Modifier.align(Alignment.BottomEnd).padding(end = 15.dp, bottom = 12.dp),
                     enter = fadeIn(),
                     exit = fadeOut(),
                 ) {
-                    SmallFloatingActionButton(
+                    Surface(
                         onClick = { follow = true; scope.launch { list.animateScrollToItem(t.items.size) } },
-                        containerColor = Kinoko.panel,
+                        modifier = Modifier.size(40.dp),
+                        shape = CircleShape,
+                        color = Kinoko.panel,
                         contentColor = Kinoko.lavender,
+                        border = BorderStroke(1.dp, Kinoko.lavenderLine),
+                        shadowElevation = 6.dp,
                     ) {
-                        Icon(Icons.Outlined.KeyboardArrowDown, "to the end")
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.KeyboardArrowDown, "to the end", modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
@@ -506,13 +512,20 @@ private fun Composer(
             )
             Spacer(Modifier.width(8.dp))
             if (running) {
-                FilledIconButton(
-                    onClick = onAbort,
-                    modifier = Modifier.size(50.dp),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Kinoko.coral),
+                Box(
+                    Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Kinoko.coral)
+                        .clickable(onClick = onAbort),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.Stop, "stop the run", tint = Kinoko.onAccent)
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Kinoko.onAccent),
+                    )
                 }
                 if (ready) {
                     Spacer(Modifier.width(6.dp))
