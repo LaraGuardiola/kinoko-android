@@ -141,4 +141,29 @@ class TranscriptTest {
         assertEquals(1, editTool.removed)
         assertTrue(editTool.diff!!.contains("+  3"))
     }
+
+    @Test
+    fun fourByteEmojiUtf8AndLiveRichToolsNeverCrashOrDuplicateKeys() {
+        val messages = listOf(
+            Message.from(e("""{"id":"1","role":"user","content":"🍄 Hola 🚀 ¿cómo va? ✅"}""")),
+            Message.from(e("""{"id":"2","role":"assistant","content":"¡Genial 🔥!","toolCalls":[{"id":"dup","name":"write","args":{"path":"a.kt","content":"fun a() = 1\n"}},{"id":"dup","name":"read","args":{"path":"b.png"}}]}""")),
+            Message.from(e("""{"id":"3","role":"tool","toolCallId":"dup","content":"wrote a.kt"}""")),
+        )
+        val t = Transcript.of(messages, emptyList(), running = false)
+        assertEquals(t.items.size, t.items.map { it.key }.toSet().size)
+        assertEquals("🍄 Hola 🚀 ¿cómo va? ✅", (t.items[0] as UserItem).text)
+        assertEquals("¡Genial 🔥!", (t.items[1] as AssistantItem).text)
+
+        val live = run(
+            t,
+            """{"type":"tool_start","call":{"id":"live1","name":"write","args":{"path":"demo.blood","content":"fn main() {}\n"}}}""",
+            """{"type":"tool_output","call":{"id":"live1","name":"write","args":{"path":"demo.blood","content":"fn main() {}\n"}},"output":"wrote demo.blood"}""",
+            """{"type":"tool_end","call":{"id":"live1","name":"write","args":{"path":"demo.blood","content":"fn main() {}\n"}}}""",
+        )
+        val w = live.items.filterIsInstance<ToolItem>().first { it.key == "live1" }
+        assertEquals("write", w.kind)
+        assertEquals("Blood", w.lang)
+        assertEquals("fn main() {}\n", w.code)
+        assertFalse(w.running)
+    }
 }

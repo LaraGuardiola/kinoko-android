@@ -25,9 +25,11 @@ import dev.kinoko.app.data.pair
 import dev.kinoko.app.data.unpair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -90,6 +92,11 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     private val agentsByHost = LinkedHashMap<String, List<AgentInfo>>()
     private val attachedHarnessesByHost = LinkedHashMap<String, List<String>>()
     private val inflightImages = HashSet<String>()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val transcriptWorker = Dispatchers.Default.limitedParallelism(1)
+    private val workingTranscripts = HashMap<String, Transcript>()
+    private val dirtyTranscripts = HashSet<String>()
+    private var flushJob: Job? = null
 
     private val _connection = MutableStateFlow<Connection>(Connection.Offline)
     val connection: StateFlow<Connection> = _connection
@@ -181,6 +188,29 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         return raw.distinctBy { it.id }.map { it.copy(hostId = hostId, hostName = hostName) }
     }
 
+    private fun flushTranscriptsSoon() {
+        if (flushJob?.isActive == true) return
+        flushJob = viewModelScope.launch {
+            delay(40L)
+            flushTranscriptsNow()
+        }
+    }
+
+    private fun flushTranscriptsNow() {
+        flushJob?.cancel()
+        flushJob = null
+        val snapshot: Map<String, Transcript> = synchronized(workingTranscripts) {
+            if (dirtyTranscripts.isEmpty()) return
+            val map = HashMap<String, Transcript>(dirtyTranscripts.size)
+            for (k in dirtyTranscripts) workingTranscripts[k]?.let { map[k] = it }
+            dirtyTranscripts.clear()
+            map
+        }
+        if (snapshot.isNotEmpty()) {
+            _state.update { it.copy(transcripts = it.transcripts + snapshot) }
+        }
+    }
+
     private fun receive(hostId: String, msg: Incoming) {
         when (msg) {
             is Incoming.Hello -> {
@@ -230,22 +260,44 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
             is Incoming.History -> {
                 val gk = hostKey(hostId, msg.agent)
-                _state.update {
-                    val running = msg.info?.state == AgentState.RUNNING
-                    it.copy(transcripts = it.transcripts + (gk to Transcript.of(msg.messages, msg.live, running)))
+                val running = msg.info?.state == AgentState.RUNNING
+                viewModelScope.launch(transcriptWorker) {
+                    val built = Transcript.of(msg.messages, msg.live, running)
+                    synchronized(workingTranscripts) {
+                        workingTranscripts[gk] = built
+                        dirtyTranscripts.remove(gk)
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        _state.update { it.copy(transcripts = it.transcripts + (gk to built)) }
+                    }
                 }
             }
             is Incoming.Event -> {
                 val gk = hostKey(hostId, msg.agent)
                 val s = _state.value
                 if (s.speaker && s.speech && gk == s.open) reading.apply(msg.event).forEach(voice::read)
-                _state.update {
-                    val t = it.transcripts[gk] ?: Transcript()
-                    it.copy(transcripts = it.transcripts + (gk to t.apply(msg.event)))
+                val evType = msg.event.optString("type")
+                val isDelta = evType == "message_delta" || evType == "thinking_delta"
+                viewModelScope.launch(transcriptWorker) {
+                    val updated = synchronized(workingTranscripts) {
+                        val cur = workingTranscripts[gk] ?: _state.value.transcripts[gk] ?: Transcript()
+                        val next = cur.apply(msg.event)
+                        workingTranscripts[gk] = next
+                        dirtyTranscripts.add(gk)
+                        next
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (isDelta) flushTranscriptsSoon()
+                        else {
+                            synchronized(workingTranscripts) { dirtyTranscripts.remove(gk) }
+                            _state.update { it.copy(transcripts = it.transcripts + (gk to updated)) }
+                        }
+                    }
                 }
             }
             is Incoming.Ok -> msg.agent?.let { started ->
                 val gk = hostKey(hostId, started.id)
+                synchronized(workingTranscripts) { workingTranscripts[gk] = Transcript() }
                 _state.update { it.copy(open = gk, transcripts = it.transcripts + (gk to Transcript())) }
                 if (started.discovered) {
                     attach(gk)
@@ -262,10 +314,14 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 val r = msg.result
                 _state.update { it.copy(commandBusy = false) }
                 if (r.reset) {
+                    synchronized(workingTranscripts) { workingTranscripts.remove(gk); dirtyTranscripts.remove(gk) }
                     _state.update { it.copy(transcripts = it.transcripts - gk, panel = null, panelCommand = null) }
                     attach(gk)
                 }
-                if (r.clear) _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
+                if (r.clear) {
+                    synchronized(workingTranscripts) { workingTranscripts[gk] = Transcript(); dirtyTranscripts.remove(gk) }
+                    _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
+                }
                 if ((r.items != null || r.title != null) && !r.reset) _state.update { it.copy(panel = r) }
                 else {
                     _state.update { it.copy(panel = null, panelCommand = null) }

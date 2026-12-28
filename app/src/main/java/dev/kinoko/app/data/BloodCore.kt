@@ -11,19 +11,21 @@ object BloodCore {
     val available: Boolean = load()
 
     val version: String
-        get() = if (available) runCatching { nativeVersion() }.getOrDefault("kotlin-fallback") else "kotlin-fallback"
+        get() = if (available) runCatching { nativeVersion().toString(Charsets.UTF_8) }.getOrDefault("kotlin-fallback") else "kotlin-fallback"
 
     fun buildTranscriptJson(historyJson: String): String? =
-        if (!available) null else runCatching { nativeBuildTranscript(historyJson.toByteArray(Charsets.UTF_8)) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (!available) null else runCatching {
+            nativeBuildTranscript(historyJson.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     fun applyEventJson(stateJson: String, eventJson: String): String? =
         if (!available) null else runCatching {
-            nativeApplyEvent(stateJson.toByteArray(Charsets.UTF_8), eventJson.toByteArray(Charsets.UTF_8))
+            nativeApplyEvent(stateJson.toByteArray(Charsets.UTF_8), eventJson.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8)
         }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     fun summarizeTool(name: String, argsJson: String): String? =
         if (!available) null else runCatching {
-            nativeSummarizeTool(name.toByteArray(Charsets.UTF_8), argsJson.toByteArray(Charsets.UTF_8))
+            nativeSummarizeTool(name.toByteArray(Charsets.UTF_8), argsJson.toByteArray(Charsets.UTF_8)).toString(Charsets.UTF_8)
         }.getOrNull()
 
     private fun load(): Boolean {
@@ -54,8 +56,8 @@ object BloodCore {
         return false
     }
 
-    private external fun nativeVersion(): String
-    private external fun nativeBuildTranscript(historyUtf8: ByteArray): String
-    private external fun nativeApplyEvent(stateUtf8: ByteArray, eventUtf8: ByteArray): String
-    private external fun nativeSummarizeTool(nameUtf8: ByteArray, argsUtf8: ByteArray): String
+    private external fun nativeVersion(): ByteArray
+    private external fun nativeBuildTranscript(historyUtf8: ByteArray): ByteArray
+    private external fun nativeApplyEvent(stateUtf8: ByteArray, eventUtf8: ByteArray): ByteArray
+    private external fun nativeSummarizeTool(nameUtf8: ByteArray, argsUtf8: ByteArray): ByteArray
 }

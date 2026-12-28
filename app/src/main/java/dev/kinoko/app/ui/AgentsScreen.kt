@@ -720,7 +720,7 @@ private fun NewAgent(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
         if (path) {
-            val found = folders?.takeIf { it.path == typed }?.folders.orEmpty()
+            val found = folders?.takeIf { it.path == typed }?.folders.orEmpty().distinct()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (folders?.path == typed && isFolder(typed, found)) item(key = "here") {
                     Row(Modifier.fillMaxWidth().background(Kinoko.panel, RoundedCornerShape(14.dp)).border(1.dp, Kinoko.coralLine, RoundedCornerShape(14.dp)).clickable { launch(typed, null) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -743,7 +743,7 @@ private fun NewAgent(
             return@Column
         }
         if (loading && projects.isEmpty()) CircularProgressIndicator(color = Kinoko.lavender, modifier = Modifier.align(Alignment.CenterHorizontally).padding(24.dp))
-        val shown = matching(projects, typed)
+        val shown = matching(projects, typed).distinctBy { it.cwd }
         if (typed.isNotBlank() && shown.isEmpty()) Text("No project matches. A path starting with / or ~ starts anywhere.", color = Kinoko.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(shown, key = { it.cwd }) { project ->

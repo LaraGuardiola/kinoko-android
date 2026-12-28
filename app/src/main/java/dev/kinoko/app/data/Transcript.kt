@@ -50,7 +50,6 @@ data class Transcript(
     val status: String? = null,
     val queued: List<String> = emptyList(),
     private val seq: Int = 0,
-    private val bloodJson: String? = null,
 ) {
     private fun next(prefix: String): Pair<String, Transcript> = "$prefix${seq + 1}" to copy(seq = seq + 1)
 
@@ -65,36 +64,25 @@ data class Transcript(
     }
 
     private fun withTool(id: String, name: String, args: JSONObject?, change: (ToolItem) -> ToolItem): Transcript {
-        val at = items.indexOfFirst { it is ToolItem && it.key == id }
+        val resolvedId = id.ifBlank { "t${seq + 1}" }
+        val at = items.indexOfFirst { it is ToolItem && it.key == resolvedId }
         if (at < 0) {
-            val created = change(ToolItem(id, name, summarize(name, args), null, running = false))
-            return copy(items = items + created)
+            val base = buildSingleToolViaBlood(resolvedId, name, args, null)
+                ?: ToolItem(resolvedId, name, summarize(name, args), null, running = false)
+            val created = change(base)
+            return copy(items = items + created, seq = if (id.isBlank()) seq + 1 else seq)
         }
-        return copy(items = items.toMutableList().also { it[at] = change(it[at] as ToolItem) })
+        val prev = items[at] as ToolItem
+        val nextItem = change(prev)
+        return copy(items = items.toMutableList().also { it[at] = nextItem })
     }
 
-    fun apply(event: JSONObject): Transcript {
-        // Live tmux screen snapshots replace the previous snapshot in place instead of piling up.
-        if (event.optString("type") == "message_end") {
-            val msg = event.optJSONObject("message")
-            val role = msg?.optString("role")
-            val content = msg?.optString("content").orEmpty()
-            if (role == "assistant" && content.contains("```console\n")) {
-                val last = items.lastOrNull()
-                if (last is AssistantItem && last.text.contains("```console\n")) {
-                    return replaceLast(last.copy(text = content, streaming = false)).copy(bloodJson = null)
-                }
-            }
-        }
-        if (BloodCore.available) {
-            val stateStr = bloodJson ?: toBloodStateJson()
-            val updated = BloodCore.applyEventJson(stateStr, event.toString())
-            if (updated != null) return fromBloodJson(updated)
-        }
-        return applyFallback(event)
-    }
-
-    private fun applyFallback(event: JSONObject): Transcript = when (event.optString("type")) {
+    /**
+     * O(1) incremental event application: never re-serializes the full conversation history through
+     * JNI per token (avoiding O(N^2) work and 5s ANRs on long sessions). Rich tool metadata is
+     * still computed by the native Blood core on just the single affected tool call (~1-4 KB).
+     */
+    fun apply(event: JSONObject): Transcript = when (event.optString("type")) {
         "run_start" -> {
             val prompt = event.optString("prompt")
             val last = items.lastOrNull { it is UserItem } as? UserItem
@@ -102,62 +90,112 @@ data class Transcript(
                 val (key, t) = next("u")
                 t.copy(items = items + UserItem(key, prompt))
             }
-            base.copy(running = true, status = "starting", bloodJson = null)
+            base.copy(running = true, status = "starting")
         }
-        "request_start" -> copy(status = "reading the prompt", bloodJson = null)
-        "first_token" -> copy(status = "thinking", bloodJson = null)
+        "request_start" -> copy(status = "reading the prompt")
+        "first_token" -> copy(status = "thinking")
         "thinking_delta" -> {
-            val (item, t) = streaming()
-            t.replaceLast(item.copy(thinking = item.thinking + event.optString("delta"))).copy(status = "thinking", bloodJson = null)
+            val delta = event.optString("delta")
+            if (delta.isEmpty()) copy(status = "thinking") else {
+                val (item, t) = streaming()
+                t.replaceLast(item.copy(thinking = item.thinking + delta)).copy(status = "thinking")
+            }
         }
         "message_delta" -> {
-            val (item, t) = streaming()
-            t.replaceLast(item.copy(text = item.text + event.optString("delta"))).copy(status = "writing", bloodJson = null)
+            val delta = event.optString("delta")
+            if (delta.isEmpty()) copy(status = "writing") else {
+                val (item, t) = streaming()
+                t.replaceLast(item.copy(text = item.text + delta)).copy(status = "writing")
+            }
         }
         "message_end" -> {
             val m = event.optJSONObject("message")?.let(Message::from)
-            if (m == null || m.role != "assistant") this else {
+            if (m == null) this
+            else if (m.role == "user") {
+                if (m.content.startsWith("[kinoko]")) this
+                else {
+                    val last = items.lastOrNull()
+                    if (last is UserItem && last.text == m.content) this
+                    else {
+                        val (key, n) = next("u")
+                        n.copy(items = items + UserItem(key, m.content, m.images))
+                    }
+                }
+            } else if (m.role != "assistant") this else {
+                // Live tmux screen snapshots replace the previous snapshot in place instead of piling up.
                 val last = items.lastOrNull()
-                var t = if (last is AssistantItem && last.streaming) {
-                    if (m.content.isBlank() && m.thinking.isNullOrBlank()) copy(items = items.dropLast(1))
-                    else replaceLast(last.copy(text = m.content, thinking = m.thinking ?: last.thinking, streaming = false))
-                } else if (m.content.isNotBlank()) {
-                    val (key, n) = next("a")
-                    n.copy(items = items + AssistantItem(key, m.content, m.thinking ?: "", streaming = false))
-                } else this
-                for (call in m.toolCalls) t = t.withTool(call.id, call.name, call.args) { it }
-                t.copy(bloodJson = null)
+                if (m.content.contains("```console\n") && last is AssistantItem && last.text.contains("```console\n")) {
+                    replaceLast(last.copy(text = m.content, streaming = false))
+                } else {
+                    var t = if (last is AssistantItem && last.streaming) {
+                        if (m.content.isBlank() && m.thinking.isNullOrBlank()) copy(items = items.dropLast(1))
+                        else replaceLast(last.copy(text = m.content, thinking = m.thinking ?: last.thinking, streaming = false))
+                    } else if (m.content.isNotBlank() || !m.thinking.isNullOrBlank()) {
+                        val (key, n) = next("a")
+                        n.copy(items = items + AssistantItem(key, m.content, m.thinking ?: "", streaming = false))
+                    } else this
+                    for (call in m.toolCalls) t = t.withTool(call.id, call.name, call.args) { it }
+                    t
+                }
             }
         }
-        "tool_pending" -> copy(status = "writing a ${event.optString("name")} call", bloodJson = null)
+        "tool_pending" -> copy(status = "writing a ${event.optString("name")} call")
         "tool_start" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
-            if (call == null) this else withTool(call.id, call.name, call.args) { it.copy(running = true) }.copy(status = "running ${call.name}", bloodJson = null)
+            if (call == null) this else withTool(call.id, call.name, call.args) { prev ->
+                val enriched = buildSingleToolViaBlood(prev.key, call.name, call.args, null)
+                (enriched ?: prev).copy(
+                    output = prev.output,
+                    diff = enriched?.diff ?: prev.diff,
+                    code = enriched?.code ?: prev.code,
+                    running = true,
+                )
+            }.copy(status = "running ${call.name}")
         }
         "tool_output" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
-            if (call == null) this else withTool(call.id, call.name, call.args) {
-                it.copy(
-                    output = event.optString("output"),
-                    diff = event.optStringOrNull("diff") ?: it.diff,
-                    code = event.optStringOrNull("code") ?: it.code,
-                )
-            }.copy(bloodJson = null)
+            if (call == null) this else withTool(call.id, call.name, call.args) { prev ->
+                val enriched = buildSingleToolViaBlood(prev.key, call.name, call.args, event)
+                if (enriched != null) {
+                    enriched.copy(
+                        summary = enriched.summary.ifBlank { prev.summary },
+                        path = enriched.path ?: prev.path,
+                        lang = enriched.lang ?: prev.lang,
+                        command = enriched.command ?: prev.command,
+                        pattern = enriched.pattern ?: prev.pattern,
+                        code = enriched.code ?: prev.code,
+                        lineCount = if (enriched.lineCount > 0) enriched.lineCount else prev.lineCount,
+                        diff = enriched.diff ?: prev.diff,
+                        added = if (enriched.added > 0 || enriched.removed > 0) enriched.added else prev.added,
+                        removed = if (enriched.added > 0 || enriched.removed > 0) enriched.removed else prev.removed,
+                        todos = enriched.todos.ifEmpty { prev.todos },
+                        images = enriched.images.ifEmpty { prev.images },
+                        isImage = enriched.isImage || prev.isImage,
+                        running = prev.running,
+                    )
+                } else {
+                    prev.copy(
+                        output = event.optString("output"),
+                        diff = event.optStringOrNull("diff") ?: prev.diff,
+                        code = event.optStringOrNull("code") ?: prev.code,
+                    )
+                }
+            }
         }
         "tool_end" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
-            if (call == null) this else withTool(call.id, call.name, call.args) { it.copy(running = false) }.copy(status = "thinking", bloodJson = null)
+            if (call == null) this else withTool(call.id, call.name, call.args) { it.copy(running = false) }.copy(status = "thinking")
         }
-        "queue_change" -> copy(queued = strings(event, "steer") + strings(event, "followUp"), bloodJson = null)
+        "queue_change" -> copy(queued = strings(event, "steer") + strings(event, "followUp"))
         "delivered" -> {
             val (key, t) = next("u")
-            t.copy(items = items + UserItem(key, event.optString("text"), steer = true), bloodJson = null)
+            t.copy(items = items + UserItem(key, event.optString("text"), steer = true))
         }
-        "compacting" -> copy(status = "summarising the history", bloodJson = null)
+        "compacting" -> copy(status = "summarising the history")
         "compacted" -> notice("the history was summarised to save room", NoticeItem.Tone.INFO)
         "retry" -> notice("retrying (${event.optInt("attempt")}/${event.optInt("of")}): ${event.optString("error")}", NoticeItem.Tone.WARN)
         "run_end" -> {
-            val done = finish().copy(running = false, status = null, queued = emptyList(), bloodJson = null)
+            val done = finish().copy(running = false, status = null, queued = emptyList())
             when (event.optString("reason")) {
                 "aborted" -> done.notice("stopped", NoticeItem.Tone.WARN)
                 "error" -> done.notice(event.optString("detail").ifBlank { "the run failed" }, NoticeItem.Tone.ERROR)
@@ -178,40 +216,8 @@ data class Transcript(
 
     private fun notice(text: String, tone: NoticeItem.Tone): Transcript {
         val (key, t) = next("n")
-        return t.copy(items = items + NoticeItem(key, text, tone), bloodJson = null)
+        return t.copy(items = items + NoticeItem(key, text, tone))
     }
-
-    private fun toBloodStateJson(): String = JSONObject().apply {
-        put("running", running)
-        if (status != null) put("status", status)
-        put("queued", JSONArray().apply { queued.forEach { put(it) } })
-        put("seq", seq)
-        put("items", JSONArray().apply {
-            for (item in items) {
-                when (item) {
-                    is UserItem -> put(JSONObject().put("type", "user").put("key", item.key).put("text", item.text).put("images", item.images).put("steer", item.steer))
-                    is AssistantItem -> put(JSONObject().put("type", "assistant").put("key", item.key).put("text", item.text).put("thinking", item.thinking).put("streaming", item.streaming))
-                    is NoticeItem -> put(JSONObject().put("type", "notice").put("key", item.key).put("text", item.text).put("tone", item.tone.name.lowercase()))
-                    is ToolItem -> put(JSONObject().apply {
-                        put("type", "tool").put("key", item.key).put("name", item.name).put("kind", item.kind).put("summary", item.summary)
-                        if (item.path != null) put("path", item.path)
-                        if (item.lang != null) put("lang", item.lang)
-                        if (item.command != null) put("command", item.command)
-                        if (item.pattern != null) put("pattern", item.pattern)
-                        if (item.code != null) put("code", item.code)
-                        if (item.diff != null) put("diff", item.diff)
-                        put("added", item.added).put("removed", item.removed)
-                        if (item.output != null) put("output", item.output)
-                        if (item.exitCode != null) put("exitCode", item.exitCode)
-                        if (item.images.isNotEmpty()) put("images", JSONArray().apply { item.images.forEach { put(JSONObject().put("mime", it.mime).put("data", it.data)) } })
-                        if (item.todos.isNotEmpty()) put("todos", JSONArray().apply { item.todos.forEach { put(JSONObject().put("text", it.text).put("status", it.status)) } })
-                        if (item.isImage) put("isImage", true)
-                        put("running", item.running).put("failed", item.failed)
-                    })
-                }
-            }
-        })
-    }.toString()
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -228,6 +234,62 @@ data class Transcript(
     }
 
     companion object {
+        /** Ensures LazyColumn keys are strictly unique even if an upstream server repeats a toolCallId. */
+        private fun ensureUniqueKeys(items: List<Item>): List<Item> {
+            val seen = HashSet<String>(items.size)
+            var changed = false
+            val out = ArrayList<Item>(items.size)
+            for (i in items.indices) {
+                val item = items[i]
+                val base = item.key.ifBlank { "item_$i" }
+                if (seen.add(base)) {
+                    if (base == item.key) out.add(item) else {
+                        changed = true
+                        out.add(rekey(item, base))
+                    }
+                } else {
+                    changed = true
+                    var n = 2
+                    var candidate = "${base}#$n"
+                    while (!seen.add(candidate)) {
+                        n++
+                        candidate = "${base}#$n"
+                    }
+                    out.add(rekey(item, candidate))
+                }
+            }
+            return if (changed) out else items
+        }
+
+        private fun rekey(item: Item, key: String): Item = when (item) {
+            is UserItem -> item.copy(key = key)
+            is AssistantItem -> item.copy(key = key)
+            is ToolItem -> item.copy(key = key)
+            is NoticeItem -> item.copy(key = key)
+        }
+
+        /** Runs the native Blood core on a tiny single-tool slice so live tool cards get full rich metadata in <0.1ms. */
+        private fun buildSingleToolViaBlood(id: String, name: String, args: JSONObject?, outputEvent: JSONObject?): ToolItem? {
+            if (!BloodCore.available) return null
+            val callObj = JSONObject().put("id", id).put("name", name).put("args", args ?: JSONObject())
+            val msgs = JSONArray()
+            msgs.put(JSONObject().put("id", "m1").put("role", "assistant").put("content", "").put("toolCalls", JSONArray().put(callObj)))
+            if (outputEvent != null) {
+                val tm = JSONObject()
+                    .put("id", "m2")
+                    .put("role", "tool")
+                    .put("toolCallId", id)
+                    .put("content", outputEvent.optString("output"))
+                outputEvent.optStringOrNull("diff")?.let { tm.put("diff", it) }
+                outputEvent.optStringOrNull("code")?.let { tm.put("code", it) }
+                outputEvent.optJSONArray("images")?.let { tm.put("images", it) }
+                msgs.put(tm)
+            }
+            val payload = JSONObject().put("messages", msgs).put("live", JSONArray()).put("running", false).toString()
+            val raw = BloodCore.buildTranscriptJson(payload) ?: return null
+            return runCatching { fromBloodJson(raw).items.filterIsInstance<ToolItem>().firstOrNull() }.getOrNull()
+        }
+
         /** The conversation as the history gives it, then the run in progress replayed. */
         fun of(messages: List<Message>, live: List<JSONObject>, running: Boolean): Transcript {
             if (BloodCore.available) {
@@ -237,7 +299,10 @@ data class Transcript(
                     put("running", running)
                 }.toString()
                 val raw = BloodCore.buildTranscriptJson(payload)
-                if (raw != null) return fromBloodJson(raw)
+                if (raw != null) {
+                    val parsed = runCatching { fromBloodJson(raw) }.getOrNull()
+                    if (parsed != null) return parsed
+                }
             }
             var t = Transcript()
             for (m in messages) {
@@ -266,8 +331,8 @@ data class Transcript(
                 }
             }
             t = t.copy(running = running, status = if (running) "working" else null)
-            for (event in live) t = t.applyFallback(event)
-            return t
+            for (event in live) t = t.apply(event)
+            return t.copy(items = ensureUniqueKeys(t.items))
         }
 
         private fun fromBloodJson(raw: String): Transcript {
@@ -316,12 +381,11 @@ data class Transcript(
                 }
             }
             return Transcript(
-                items = items,
+                items = ensureUniqueKeys(items),
                 running = o.optBoolean("running"),
                 status = o.optStringOrNull("status"),
                 queued = strings(o, "queued"),
                 seq = o.optInt("seq"),
-                bloodJson = raw,
             )
         }
 

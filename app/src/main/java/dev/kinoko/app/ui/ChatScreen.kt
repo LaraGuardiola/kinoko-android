@@ -141,7 +141,15 @@ fun ChatScreen(
     LaunchedEffect(list) {
         snapshotFlow { !list.canScrollForward && !list.isScrollInProgress }.collect { atEnd -> if (atEnd) follow = true }
     }
-    LaunchedEffect(t, follow) {
+    val tailBucket = remember(t.items) {
+        val last = t.items.lastOrNull()
+        when (last) {
+            is AssistantItem -> (last.text.length + last.thinking.length) / 120
+            is ToolItem -> (last.output?.length ?: 0) / 256
+            else -> 0
+        }
+    }
+    LaunchedEffect(t.items.size, tailBucket, follow) {
         if (follow && t.items.isNotEmpty()) list.scrollToItem(t.items.size)
     }
 
@@ -421,7 +429,7 @@ private fun Thinking(text: String, live: Boolean) {
             .border(1.dp, Kinoko.lavenderLine, RoundedCornerShape(12.dp))
             .clickable { open = !open }
             .padding(horizontal = 11.dp, vertical = 8.dp)
-            .animateContentSize(),
+            .then(if (live) Modifier else Modifier.animateContentSize()),
     ) {
         Text(
             if (live) "thinking…" else if (open) "thought ▾" else "thought ▸",
