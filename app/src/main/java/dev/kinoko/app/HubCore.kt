@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import dev.kinoko.app.data.AgentInfo
 import dev.kinoko.app.data.AgentState
+import dev.kinoko.app.data.BloodCore
 import dev.kinoko.app.data.CommandInfo
 import dev.kinoko.app.data.CommandResult
 import dev.kinoko.app.data.Connection
@@ -12,17 +13,19 @@ import dev.kinoko.app.data.HubClient
 import dev.kinoko.app.data.HubStore
 import dev.kinoko.app.data.Incoming
 import dev.kinoko.app.data.PairingLink
-import dev.kinoko.app.data.unpair
 import dev.kinoko.app.data.Project
+import dev.kinoko.app.data.Reading
+import dev.kinoko.app.data.Route
 import dev.kinoko.app.data.Transcript
 import dev.kinoko.app.data.answered
 import dev.kinoko.app.data.asking
 import dev.kinoko.app.data.ended
+import dev.kinoko.app.data.fetchHubFile
 import dev.kinoko.app.data.pair
-import dev.kinoko.app.data.Reading
-import dev.kinoko.app.data.Route
+import dev.kinoko.app.data.unpair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,134 +37,209 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 
-/** The id of a panel's quiet refresh (a shell's window following its output). */
 private const val REFRESH = "refresh"
 
 data class UiState(
+    /** Primary paired PC (for backward compatibility); see `hosts` for all paired PCs. */
     val hub: Hub? = null,
+    /** All paired PCs registered in Kinoko. */
+    val hosts: List<Hub> = emptyList(),
+    /** Live connection status per hostId. */
+    val connections: Map<String, Connection> = emptyMap(),
+    /** Active host filter in AgentsScreen: null = All PCs. */
+    val selectedHostId: String? = null,
+    /** True when the user opened PairScreen to register an additional PC. */
+    val addingHost: Boolean = false,
+    /** Merged sessions across all paired PCs, sorted by activity descending. */
     val agents: List<AgentInfo> = emptyList(),
-    /** The profile in use on the computer: the header's mushroom wears its face. */
     val profile: String? = null,
     val projects: List<Project> = emptyList(),
     val projectsLoading: Boolean = false,
-    /** The folders completing what was last typed in "Start an agent in…". */
     val folders: Incoming.Folders? = null,
-    /** The agent whose chat is open. */
+    /** Open agent globalKey (`hostId::agentId`). */
     val open: String? = null,
     val transcripts: Map<String, Transcript> = emptyMap(),
+    /** Cached image bytes fetched via `/v1/file` for `read` tool image previews: key = "$globalKey|$path". */
+    val toolImages: Map<String, ByteArray> = emptyMap(),
     val pairing: Boolean = false,
     val pairingError: String? = null,
-    /** The slash commands each agent takes. */
     val commands: Map<String, List<CommandInfo>> = emptyMap(),
-    /** A command's answer with items to act on, shown above the input; null when closed. */
     val panel: CommandResult? = null,
-    /** Which command the panel belongs to (to act on its items). */
     val panelCommand: String? = null,
-    /** What it was asked with: a shell's window asks again with it, to follow its output. */
     val panelArg: String = "",
     val commandBusy: Boolean = false,
-    /** Blocks the computer drew as the TUI does (code, diffs, trees, diagrams, tables), by width
-     *  and source; an empty list: it could not (an older hub), so the app draws them itself. */
     val rendered: Map<String, List<String>> = emptyMap(),
-    /** The computer can speak (GET /v1/speech): the chat shows its speaker button. */
     val speech: Boolean = false,
-    /** The speaker button: replies of the open chat read aloud. Remembered. */
     val speaker: Boolean = false,
+    val bloodVersion: String = BloodCore.version,
 )
 
-/** A rendered block's key: the width it was drawn at, and its source. */
 fun blockKey(source: String, width: Int): String = "$width\u0000$source"
 
-/**
- * The app's connection to the computer and everything it knows, for as long as the process lives:
- * the screens draw it, and in the background (HubService keeps the process alive) it goes on
- * listening, so an agent that finishes while the phone is in a pocket can say so.
- */
+fun toolImageKey(agentGlobalKey: String, path: String): String = "$agentGlobalKey|$path"
+
 class HubCore(private val app: Application, private val foreground: () -> Boolean) {
     private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = HubStore(app)
-    private val client = HubClient(viewModelScope)
     private val notifier = Notifier(app)
-    val connection: StateFlow<Connection> = client.connection
     private val prefs = app.getSharedPreferences("voice", android.content.Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(UiState(hub = store.load(), speaker = prefs.getBoolean("speaker", false)))
+
+    private val clients = LinkedHashMap<String, HubClient>()
+    private val clientJobs = LinkedHashMap<String, List<Job>>()
+    private val agentsByHost = LinkedHashMap<String, List<AgentInfo>>()
+    private val inflightImages = HashSet<String>()
+
+    private val _connection = MutableStateFlow<Connection>(Connection.Offline)
+    val connection: StateFlow<Connection> = _connection
+
+    private val initialHosts = store.loadAll()
+    private val _state = MutableStateFlow(
+        UiState(
+            hub = initialHosts.firstOrNull(),
+            hosts = initialHosts,
+            speaker = prefs.getBoolean("speaker", false),
+        ),
+    )
     val state: StateFlow<UiState> = _state
+
     private val _messages = Channel<String>(Channel.BUFFERED)
-    /** One-off things to tell the user (a refused command). */
     val messages = _messages.receiveAsFlow()
 
-    private val voice = Voice(app, { client.route }) { _messages.trySend(it) }
-    /** The open chat's reply, cut into sentences as it streams. */
+    private val voice = Voice(app, { activeRoute() }) { _messages.trySend(it) }
     private val reading = Reading()
 
     init {
-        viewModelScope.launch { client.incoming.collect(::receive) }
-        viewModelScope.launch {
-            client.connection.collect { c ->
-                // Back online: the open chat catches up on what it missed.
-                if (c is Connection.Online) _state.value.open?.let { attach(it) }
-                if (c is Connection.Online) client.route?.let { checkSpeech(it) }
-            }
-        }
-        _state.value.hub?.let(client::connect)
+        for (h in initialHosts) attachHostClient(h)
     }
 
-    private fun receive(msg: Incoming) {
+    private fun hostKey(hostId: String, agentId: String): String = if (hostId.isBlank()) agentId else "$hostId::$agentId"
+
+    private fun splitKey(globalKey: String): Pair<String, String> {
+        val idx = globalKey.indexOf("::")
+        return if (idx < 0) (_state.value.hub?.id.orEmpty() to globalKey) else (globalKey.substring(0, idx) to globalKey.substring(idx + 2))
+    }
+
+    private fun activeHostId(): String? {
+        val s = _state.value
+        if (s.open != null) return splitKey(s.open).first.takeIf { it.isNotBlank() }
+        return s.selectedHostId ?: s.hosts.firstOrNull()?.id
+    }
+
+    private fun activeClient(): HubClient? = activeHostId()?.let { clients[it] } ?: clients.values.firstOrNull()
+
+    private fun activeRoute(): Route? = activeClient()?.route
+
+    private fun recomputeConnection() {
+        val conns = _state.value.connections
+        val picked = activeHostId()?.let { conns[it] }
+            ?: conns.values.firstOrNull { it is Connection.Online }
+            ?: conns.values.firstOrNull { it is Connection.Connecting }
+            ?: conns.values.firstOrNull()
+            ?: Connection.Offline
+        _connection.value = picked
+    }
+
+    private fun attachHostClient(hub: Hub) {
+        detachHostClient(hub.id)
+        val c = HubClient(viewModelScope)
+        clients[hub.id] = c
+        val j1 = viewModelScope.launch { c.incoming.collect { receive(hub.id, it) } }
+        val j2 = viewModelScope.launch {
+            c.connection.collect { conn ->
+                _state.update { it.copy(connections = it.connections + (hub.id to conn)) }
+                recomputeConnection()
+                if (conn is Connection.Online) {
+                    val open = _state.value.open
+                    if (open != null && splitKey(open).first == hub.id) attach(open)
+                    c.route?.let { checkSpeech(it) }
+                }
+            }
+        }
+        clientJobs[hub.id] = listOf(j1, j2)
+        c.connect(hub)
+    }
+
+    private fun detachHostClient(hostId: String) {
+        clientJobs.remove(hostId)?.forEach { it.cancel() }
+        clients.remove(hostId)?.disconnect()
+        agentsByHost.remove(hostId)
+        _state.update { it.copy(connections = it.connections - hostId) }
+        recomputeConnection()
+    }
+
+    private fun mergeAllAgents(): List<AgentInfo> =
+        agentsByHost.values.flatten().distinctBy { it.globalKey }.sortedByDescending { it.activity }
+
+    private fun tagAgents(hostId: String, raw: List<AgentInfo>): List<AgentInfo> {
+        val hostName = _state.value.hosts.firstOrNull { it.id == hostId }?.displayName ?: hostId
+        return raw.distinctBy { it.id }.map { it.copy(hostId = hostId, hostName = hostName) }
+    }
+
+    private fun receive(hostId: String, msg: Incoming) {
         when (msg) {
             is Incoming.Hello -> {
-                // The computer's local address changed (a new IP, or it listens there now): kept.
-                val hub = _state.value.hub
-                if (hub != null && msg.lan != null && msg.lan != hub.lan) {
-                    val moved = hub.copy(lan = msg.lan)
-                    store.save(moved)
-                    client.update(moved)
-                    _state.update { it.copy(hub = moved) }
+                val hosts = _state.value.hosts
+                val cur = hosts.firstOrNull { it.id == hostId }
+                if (cur != null) {
+                    val nextLan = msg.lan ?: cur.lan
+                    val nextLabel = msg.hostName?.takeIf { it.isNotBlank() } ?: cur.label
+                    if (nextLan != cur.lan || nextLabel != cur.label) {
+                        val moved = cur.copy(lan = nextLan, label = nextLabel)
+                        val updatedHosts = hosts.map { if (it.id == hostId) moved else it }
+                        store.saveAll(updatedHosts)
+                        clients[hostId]?.update(moved)
+                        _state.update { it.copy(hosts = updatedHosts, hub = updatedHosts.firstOrNull()) }
+                    }
                 }
-                _state.update { it.copy(agents = msg.agents.distinctBy { a -> a.id }, profile = msg.profile) }
+                agentsByHost[hostId] = tagAgents(hostId, msg.agents)
+                _state.update { it.copy(agents = mergeAllAgents(), profile = msg.profile ?: it.profile) }
             }
             is Incoming.Profile -> _state.update { it.copy(profile = msg.name) }
             is Incoming.Agents -> {
-                val unique = msg.agents.distinctBy { it.id }
-                // A run that ended while nobody was looking at the app: said in a notification.
-                if (!foreground()) ended(_state.value.agents, unique).forEach(notifier::finished)
-                // A call waiting for an answer: asked in a notification; answered anywhere, it goes.
-                if (!foreground()) asking(_state.value.agents, unique).forEach(notifier::approval)
-                answered(_state.value.agents, unique).forEach(notifier::answered)
-                _state.update { it.copy(agents = unique) }
+                val prev = _state.value.agents
+                agentsByHost[hostId] = tagAgents(hostId, msg.agents)
+                val merged = mergeAllAgents()
+                if (!foreground()) ended(prev, merged).forEach(notifier::finished)
+                if (!foreground()) asking(prev, merged).forEach(notifier::approval)
+                answered(prev, merged).forEach(notifier::answered)
+                _state.update { it.copy(agents = merged) }
             }
             is Incoming.Projects -> _state.update { it.copy(projects = msg.projects, projectsLoading = false) }
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
-            is Incoming.History -> _state.update {
-                val running = msg.info?.state == AgentState.RUNNING
-                it.copy(transcripts = it.transcripts + (msg.agent to Transcript.of(msg.messages, msg.live, running)))
+            is Incoming.History -> {
+                val gk = hostKey(hostId, msg.agent)
+                _state.update {
+                    val running = msg.info?.state == AgentState.RUNNING
+                    it.copy(transcripts = it.transcripts + (gk to Transcript.of(msg.messages, msg.live, running)))
+                }
             }
             is Incoming.Event -> {
+                val gk = hostKey(hostId, msg.agent)
                 val s = _state.value
-                // Only replies arriving live, for the chat on screen, with the speaker on.
-                if (s.speaker && s.speech && msg.agent == s.open) reading.apply(msg.event).forEach(voice::read)
+                if (s.speaker && s.speech && gk == s.open) reading.apply(msg.event).forEach(voice::read)
                 _state.update {
-                val t = it.transcripts[msg.agent] ?: Transcript()
-                it.copy(transcripts = it.transcripts + (msg.agent to t.apply(msg.event)))
+                    val t = it.transcripts[gk] ?: Transcript()
+                    it.copy(transcripts = it.transcripts + (gk to t.apply(msg.event)))
                 }
             }
             is Incoming.Ok -> msg.agent?.let { started ->
-                // An agent this device started: open its chat, empty and ready.
-                _state.update { it.copy(open = started.id, transcripts = it.transcripts + (started.id to Transcript())) }
+                val gk = hostKey(hostId, started.id)
+                _state.update { it.copy(open = gk, transcripts = it.transcripts + (gk to Transcript())) }
             }
-            is Incoming.Commands -> _state.update { it.copy(commands = it.commands + (msg.agent to msg.commands)) }
+            is Incoming.Commands -> {
+                val gk = hostKey(hostId, msg.agent)
+                _state.update { it.copy(commands = it.commands + (gk to msg.commands)) }
+            }
             is Incoming.Ran -> {
-                // A window's quiet refresh that comes after the panel was closed: nothing to show.
+                val gk = hostKey(hostId, msg.agent)
                 if (msg.id == REFRESH && _state.value.panel == null) return
                 val r = msg.result
                 _state.update { it.copy(commandBusy = false) }
                 if (r.reset) {
-                    // A new conversation: what the chat showed is gone; fetch it again.
-                    _state.update { it.copy(transcripts = it.transcripts - msg.agent, panel = null, panelCommand = null) }
-                    attach(msg.agent)
+                    _state.update { it.copy(transcripts = it.transcripts - gk, panel = null, panelCommand = null) }
+                    attach(gk)
                 }
-                // /clear: this view starts empty again; the conversation itself stays on the computer.
-                if (r.clear) _state.update { it.copy(transcripts = it.transcripts + (msg.agent to Transcript())) }
-                // A list to act on, or something to read (help, session): both in the panel.
+                if (r.clear) _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
                 if ((r.items != null || r.title != null) && !r.reset) _state.update { it.copy(panel = r) }
                 else {
                     _state.update { it.copy(panel = null, panelCommand = null) }
@@ -176,11 +254,20 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 _state.update { it.copy(commandBusy = false) }
                 val key = asked.remove(msg.id)
                 when {
-                    key != null -> _state.update { it.copy(rendered = it.rendered + (key to emptyList())) } // drawn here instead
+                    key != null -> _state.update { it.copy(rendered = it.rendered + (key to emptyList())) }
                     msg.id?.startsWith("commands:") != true -> _messages.trySend(msg.detail)
                 }
             }
         }
+    }
+
+    fun startAddHost() = _state.update { it.copy(addingHost = true, pairingError = null) }
+
+    fun cancelAddHost() = _state.update { it.copy(addingHost = false, pairingError = null) }
+
+    fun selectHost(hostId: String?) {
+        _state.update { it.copy(selectedHostId = hostId) }
+        recomputeConnection()
     }
 
     fun pairWith(text: String) {
@@ -194,9 +281,18 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             val name = "${Build.MANUFACTURER.replaceFirstChar(Char::uppercase)} ${Build.MODEL}".trim()
             pair(link, name).fold(
                 onSuccess = { hub ->
-                    store.save(hub)
-                    _state.update { it.copy(hub = hub, pairing = false) }
-                    client.connect(hub)
+                    val updated = (_state.value.hosts.filterNot { it.id == hub.id }) + hub
+                    store.saveAll(updated)
+                    _state.update {
+                        it.copy(
+                            hub = updated.firstOrNull(),
+                            hosts = updated,
+                            selectedHostId = if (updated.size > 1) hub.id else null,
+                            addingHost = false,
+                            pairing = false,
+                        )
+                    }
+                    attachHostClient(hub)
                     HubService.start(app)
                 },
                 onFailure = { e -> _state.update { it.copy(pairing = false, pairingError = e.message ?: "could not reach ${link.url}") } },
@@ -204,158 +300,208 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         }
     }
 
-    /** The background service's Disconnect: no more listening until the app is opened again. */
-    fun pause() = client.disconnect()
-
-    /** Back from a pause (the app opened again). */
-    fun resume() {
-        val hub = _state.value.hub ?: return
-        if (connection.value is Connection.Offline) client.connect(hub)
+    fun pause() {
+        clients.values.forEach { it.disconnect() }
     }
 
-    val paired: Boolean get() = _state.value.hub != null
-
-    fun forget() {
-        val hub = _state.value.hub
-        HubService.stop(app)
-        client.disconnect()
-        store.clear()
-        hush()
-        _state.value = UiState(speaker = _state.value.speaker)
-        // Here it is forgotten at once; the computer is told after, and says whether it heard.
-        if (hub != null) viewModelScope.launch {
-            val told = unpair(hub)
-            _messages.trySend(if (told) "${hub.shortHost} forgot this device too" else "Forgotten here. ${hub.shortHost} still lists it: kinoko serve revoke there")
+    fun resume() {
+        for (h in _state.value.hosts) {
+            val c = clients[h.id]
+            if (c == null) attachHostClient(h)
+            else if (c.connection.value is Connection.Offline) c.connect(h)
         }
     }
 
-    fun nudge() = client.nudge()
+    val paired: Boolean get() = _state.value.hosts.isNotEmpty()
 
-    private fun send(type: String, build: JSONObject.() -> Unit = {}): Boolean {
-        val sent = client.send(JSONObject().put("type", type).apply(build)) != null
+    fun forget(hostId: String? = null) {
+        val targetId = hostId ?: activeHostId() ?: _state.value.hosts.firstOrNull()?.id ?: return
+        val target = _state.value.hosts.firstOrNull { it.id == targetId } ?: return
+        val remaining = _state.value.hosts.filterNot { it.id == targetId }
+        detachHostClient(targetId)
+        hush()
+        if (remaining.isEmpty()) {
+            HubService.stop(app)
+            store.clear()
+            _state.value = UiState(speaker = _state.value.speaker)
+        } else {
+            store.saveAll(remaining)
+            _state.update {
+                it.copy(
+                    hub = remaining.firstOrNull(),
+                    hosts = remaining,
+                    selectedHostId = if (it.selectedHostId == targetId) null else it.selectedHostId,
+                    open = if (it.open != null && splitKey(it.open).first == targetId) null else it.open,
+                    agents = mergeAllAgents(),
+                )
+            }
+        }
+        viewModelScope.launch {
+            val told = unpair(target)
+            _messages.trySend(if (told) "${target.displayName} forgot this device too" else "Forgotten here. ${target.displayName} still lists it: kinoko serve revoke there")
+        }
+    }
+
+    fun nudge() {
+        clients.values.forEach { it.nudge() }
+    }
+
+    private fun sendTo(hostId: String?, type: String, build: JSONObject.() -> Unit = {}): Boolean {
+        val c = hostId?.let { clients[it] } ?: activeClient()
+        val sent = c?.send(JSONObject().put("type", type).apply(build)) != null
         if (!sent) _messages.trySend("Not connected to the computer")
         return sent
     }
 
-    fun loadProjects() {
+    fun loadProjects(hostId: String? = null) {
+        val target = hostId ?: activeHostId()
         _state.update { it.copy(projectsLoading = true) }
-        if (!send("projects")) _state.update { it.copy(projectsLoading = false) }
+        if (!sendTo(target, "projects")) _state.update { it.copy(projectsLoading = false) }
     }
 
-    fun findFolders(path: String) = send("folders") { put("path", path) }
+    fun findFolders(path: String, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "folders") { put("path", path) }
 
-    fun start(cwd: String, session: String? = null) = send("start") {
+    fun start(cwd: String, session: String? = null, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "start") {
         put("cwd", cwd)
         if (session != null) put("session", session)
     }
 
-    fun open(agent: String) {
+    fun open(agentGlobalKey: String) {
         hush()
-        _state.update { it.copy(open = agent, panel = null, panelCommand = null) }
-        attach(agent)
+        val normalized = if (agentGlobalKey.contains("::")) agentGlobalKey else {
+            _state.value.agents.firstOrNull { it.id == agentGlobalKey }?.globalKey ?: hostKey(_state.value.hub?.id.orEmpty(), agentGlobalKey)
+        }
+        _state.update { it.copy(open = normalized, panel = null, panelCommand = null) }
+        recomputeConnection()
+        attach(normalized)
         loadCommands()
     }
 
-    /** The open agent's slash commands. Asked on opening it, and again on typing "/" while there are
-     *  none (one started from here opens without asking, and a starting agent cannot answer yet).
-     *  A hub older than slash commands answers with an error: then there are none, quietly. */
     fun loadCommands() {
-        val agent = _state.value.open ?: return
-        send("commands") {
-            put("id", "commands:$agent")
-            put("agent", agent)
+        val open = _state.value.open ?: return
+        val (hid, aid) = splitKey(open)
+        sendTo(hid, "commands") {
+            put("id", "commands:$aid")
+            put("agent", aid)
         }
     }
 
-    /** A slash command for the open agent: `arg` acts on a list's item ("off web", "high"). */
     fun command(name: String, arg: String = "") {
-        val agent = _state.value.open ?: return
-        // A shell stopped from its window: the window then follows that shell, not the stop again.
+        val open = _state.value.open ?: return
+        val (hid, aid) = splitKey(open)
         val follow = if (name == "jobs") arg.removePrefix("stop ") else arg
         _state.update { it.copy(commandBusy = true, panelCommand = name, panelArg = follow) }
-        val sent = send("command") {
-            put("agent", agent)
+        val sent = sendTo(hid, "command") {
+            put("agent", aid)
             put("name", name)
             put("arg", arg)
         }
         if (!sent) _state.update { it.copy(commandBusy = false) }
     }
 
-    /** The open panel asked again, without the spinner: a shell's output as it goes. */
     fun refreshPanel() {
         val s = _state.value
-        val agent = s.open ?: return
+        val open = s.open ?: return
         val name = s.panelCommand ?: return
-        client.send(JSONObject().put("type", "command").put("id", REFRESH).put("agent", agent).put("name", name).put("arg", s.panelArg))
+        val (hid, aid) = splitKey(open)
+        clients[hid]?.send(JSONObject().put("type", "command").put("id", REFRESH).put("agent", aid).put("name", name).put("arg", s.panelArg))
     }
 
     fun closePanel() = _state.update { it.copy(panel = null, panelCommand = null) }
 
-    /** Render requests in flight: their id → the block's key. */
     private val asked = HashMap<String, String>()
     private var renders = 0
 
-    /** Asks the computer to draw a block `width` columns wide, once: the answer lands in `rendered`. */
     fun render(source: String, width: Int) {
         val key = blockKey(source, width)
         if (key in _state.value.rendered || key in asked.values) return
         val id = "render:${++renders}"
         asked[id] = key
-        // Offline: nothing is asked, and the block stays drawn here until it can be.
-        if (client.send(JSONObject().put("id", id).put("type", "render").put("text", source).put("width", width)) == null) asked.remove(id)
+        val c = activeClient()
+        if (c?.send(JSONObject().put("id", id).put("type", "render").put("text", source).put("width", width)) == null) asked.remove(id)
     }
 
-    private fun attach(agent: String) = send("attach") { put("agent", agent) }
+    /** Fetches an image read by a tool from `/v1/file` so photos show in resumed history too. */
+    fun loadToolImage(path: String) {
+        val open = _state.value.open ?: return
+        val key = toolImageKey(open, path)
+        if (key in _state.value.toolImages || !inflightImages.add(key)) return
+        val (hid, aid) = splitKey(open)
+        val route = clients[hid]?.route ?: activeRoute()
+        if (route == null) {
+            inflightImages.remove(key)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val bytes = fetchHubFile(route, aid, path)
+                if (bytes != null) {
+                    _state.update { it.copy(toolImages = it.toolImages + (key to bytes)) }
+                }
+            } finally {
+                inflightImages.remove(key)
+            }
+        }
+    }
+
+    private fun attach(globalKey: String) {
+        val (hid, aid) = splitKey(globalKey)
+        sendTo(hid, "attach") { put("agent", aid) }
+    }
 
     fun close() {
         hush()
-        val agent = _state.value.open ?: return
+        val open = _state.value.open ?: return
+        val (hid, aid) = splitKey(open)
         _state.update { it.copy(open = null) }
-        send("detach") { put("agent", agent) }
+        recomputeConnection()
+        sendTo(hid, "detach") { put("agent", aid) }
     }
 
-    /** A message to the open agent: a new run when it is idle, a steer while it works. */
     fun say(text: String, files: List<Attachment> = emptyList()): Boolean {
-        val agent = _state.value.open ?: return false
-        val running = _state.value.transcripts[agent]?.running == true
+        val open = _state.value.open ?: return false
+        val (hid, aid) = splitKey(open)
+        val running = _state.value.transcripts[open]?.running == true
         hush()
-        return send(if (running) "steer" else "prompt") {
-            put("agent", agent)
+        return sendTo(hid, if (running) "steer" else "prompt") {
+            put("agent", aid)
             put("text", text)
             if (files.isNotEmpty()) put("files", filesJson(files))
         }
     }
 
     fun followUp(text: String, files: List<Attachment> = emptyList()) {
-        val agent = _state.value.open ?: return
+        val open = _state.value.open ?: return
+        val (hid, aid) = splitKey(open)
         hush()
-        send("follow_up") {
-            put("agent", agent)
+        sendTo(hid, "follow_up") {
+            put("agent", aid)
             put("text", text)
             if (files.isNotEmpty()) put("files", filesJson(files))
         }
     }
 
-    /** Files as the computer takes them: saved there, named in the message (photos also shown to the model). */
     private fun filesJson(files: List<Attachment>) = org.json.JSONArray().apply {
         for (f in files) put(JSONObject().put("name", f.name).put("mime", f.mime).put("data", android.util.Base64.encodeToString(f.bytes, android.util.Base64.NO_WRAP)))
     }
 
     fun abort() {
         hush()
-        val agent = _state.value.open ?: return
-        send("abort") { put("agent", agent) }
+        val open = _state.value.open ?: return
+        val (hid, aid) = splitKey(open)
+        sendTo(hid, "abort") { put("agent", aid) }
     }
 
-    /** Answers a call waiting in `agent`: run it or not; `remember` allows the same call for the session. */
-    fun approve(agent: String, request: String, allow: Boolean, remember: Boolean = false) = send("approve") {
-        put("agent", agent)
-        put("request", request)
-        put("allow", allow)
-        put("remember", remember)
+    fun approve(agentGlobalKey: String, request: String, allow: Boolean, remember: Boolean = false): Boolean {
+        val (hid, aid) = splitKey(agentGlobalKey)
+        return sendTo(hid, "approve") {
+            put("agent", aid)
+            put("request", request)
+            put("allow", allow)
+            put("remember", remember)
+        }
     }
 
-    /** The speaker button: on, the open chat's replies are read aloud from the next sentence on. */
     fun toggleSpeaker() {
         val on = !_state.value.speaker
         prefs.edit().putBoolean("speaker", on).apply()
@@ -363,13 +509,11 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         if (!on) hush()
     }
 
-    /** Silence, now: what was being read, and what was half cut into sentences. */
     private fun hush() {
         voice.stop()
         reading.reset()
     }
 
-    /** Whether the computer can speak (an older hub, or no voice set up there: no button). */
     private fun checkSpeech(route: Route) {
         viewModelScope.launch {
             val can = withContext(Dispatchers.IO) {
@@ -382,8 +526,9 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         }
     }
 
-    fun stop(agent: String) {
-        if (_state.value.open == agent) hush()
-        if (send("stop") { put("agent", agent) } && _state.value.open == agent) _state.update { it.copy(open = null) }
+    fun stop(agentGlobalKey: String) {
+        val (hid, aid) = splitKey(agentGlobalKey)
+        if (_state.value.open == agentGlobalKey) hush()
+        if (sendTo(hid, "stop") { put("agent", aid) } && _state.value.open == agentGlobalKey) _state.update { it.copy(open = null) }
     }
 }

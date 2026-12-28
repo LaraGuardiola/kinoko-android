@@ -1,0 +1,74 @@
+/// Unit tests for the Kinoko Mobile Blood core (tools, diffs, images, transcript reducer, FFI).
+namespace kinoko_mobile
+
+test "write tool extracts path, language, code and line count" {
+    let history: str = "{\"messages\":[{\"role\":\"user\",\"content\":\"create hello\"},{\"role\":\"assistant\",\"content\":\"\",\"toolCalls\":[{\"id\":\"c1\",\"name\":\"write\",\"args\":{\"path\":\"src/main.blood\",\"content\":\"fn main() {\\n  println(\\\"hi\\\")\\n}\\n\"}}]},{\"role\":\"tool\",\"toolCallId\":\"c1\",\"content\":\"wrote src/main.blood (3 lines)\"}],\"live\":[],\"running\":false}"
+    let parsed: std.json.Value = parse_opt(history) ?? std.json.object().finish()
+    let st: TranscriptState = build_transcript_state(parsed)
+    let json: std.json.Value = transcript_to_json(st)
+    let items: Vec<std.json.Value> = get_arr(json, "items")
+    assert items.len() == 2u64
+    let tool: std.json.Value = items[1].clone()
+    assert (get_str(tool.clone(), "kind") ?? "") == "write"
+    assert (get_str(tool.clone(), "path") ?? "") == "src/main.blood"
+    assert (get_str(tool.clone(), "lang") ?? "") == "Blood"
+    assert (get_u64(tool.clone(), "lineCount") ?? 0u64) == 3u64
+    assert (get_str(tool.clone(), "code") ?? "").contains("println")
+    assert !(get_bool(tool, "failed") ?? true)
+}
+
+test "edit tool synthesizes diff from args and prefers server diff with stats" {
+    let history: str = "{\"messages\":[{\"role\":\"assistant\",\"content\":\"\",\"toolCalls\":[{\"id\":\"e1\",\"name\":\"edit\",\"args\":{\"path\":\"app.kt\",\"edits\":[{\"old\":\"val x = 1\",\"new\":\"val x = 2\\nval y = 3\"}]}}]},{\"role\":\"tool\",\"toolCallId\":\"e1\",\"content\":\"edited app.kt\"}],\"live\":[],\"running\":false}"
+    let st: TranscriptState = build_transcript_state(parse_opt(history) ?? std.json.object().finish())
+    let json: std.json.Value = transcript_to_json(st)
+    let items: Vec<std.json.Value> = get_arr(json, "items")
+    assert items.len() == 1u64
+    let tool: std.json.Value = items[0].clone()
+    assert (get_str(tool.clone(), "kind") ?? "") == "edit"
+    assert (get_str(tool.clone(), "lang") ?? "") == "Kotlin"
+    assert (get_u64(tool.clone(), "added") ?? 0u64) == 2u64
+    assert (get_u64(tool.clone(), "removed") ?? 0u64) == 1u64
+    assert (get_str(tool, "diff") ?? "").contains("+val y = 3")
+}
+
+test "read tool detects images and keeps live tool_output image payloads" {
+    let st: TranscriptState = TranscriptState {}
+    let start_ev: str = "{\"type\":\"tool_start\",\"call\":{\"id\":\"r1\",\"name\":\"read\",\"args\":{\"path\":\"docs/overview.png\"}}}"
+    let out_ev: str = "{\"type\":\"tool_output\",\"call\":{\"id\":\"r1\",\"name\":\"read\",\"args\":{\"path\":\"docs/overview.png\"}},\"output\":\"[image image/png]\",\"images\":[{\"mime\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}]}"
+    let end_ev: str = "{\"type\":\"tool_end\",\"call\":{\"id\":\"r1\",\"name\":\"read\",\"args\":{\"path\":\"docs/overview.png\"}}}"
+    apply_event_state(mut st, parse_opt(start_ev) ?? std.json.object().finish())
+    apply_event_state(mut st, parse_opt(out_ev) ?? std.json.object().finish())
+    apply_event_state(mut st, parse_opt(end_ev) ?? std.json.object().finish())
+    let json: std.json.Value = transcript_to_json(st)
+    let items: Vec<std.json.Value> = get_arr(json, "items")
+    assert items.len() == 1u64
+    let tool: std.json.Value = items[0].clone()
+    assert (get_str(tool.clone(), "kind") ?? "") == "read"
+    assert get_bool(tool.clone(), "isImage") ?? false
+    assert get_arr(tool.clone(), "images").len() == 1u64
+    assert !(get_bool(tool, "running") ?? true)
+}
+
+test "bash exit code and todo checklist parsing" {
+    let st: TranscriptState = TranscriptState {}
+    apply_event_state(mut st, parse_opt("{\"type\":\"tool_output\",\"call\":{\"id\":\"b1\",\"name\":\"bash\",\"args\":{\"command\":\"false\"}},\"output\":\"boom\\n[exit code 1]\"}") ?? std.json.object().finish())
+    apply_event_state(mut st, parse_opt("{\"type\":\"tool_start\",\"call\":{\"id\":\"t1\",\"name\":\"todo\",\"args\":{\"todos\":[{\"content\":\"ship blood core\",\"status\":\"done\"},{\"content\":\"polish UI\",\"status\":\"in_progress\"}]}}}") ?? std.json.object().finish())
+    let items: Vec<std.json.Value> = get_arr(transcript_to_json(st), "items")
+    assert items.len() == 2u64
+    assert (get_i64(items[0].clone(), "exitCode") ?? 0i64) == 1i64
+    assert get_bool(items[0].clone(), "failed") ?? false
+    assert (get_str(items[0].clone(), "command") ?? "") == "false"
+    assert (get_str(items[1].clone(), "kind") ?? "") == "todo"
+    assert get_arr(items[1].clone(), "todos").len() == 2u64
+    assert (get_str(items[1].clone(), "summary") ?? "") == "1/2 · polish UI"
+}
+
+test "ffi exports report negative needed size when buffer too small and succeed on exact buffer" {
+    let tiny: [u8; 4] = [0u8; 4]
+    let need: i64 = kinoko_mobile_version(mut tiny)
+    assert need < 0i64
+    let buf: [u8; 64] = [0u8; 64]
+    let got: i64 = kinoko_mobile_version(mut buf)
+    assert got == -need
+    assert std.text.from_utf8_lossy(buf[0..got.to_u64()]) == CORE_VERSION
+}

@@ -1,0 +1,8 @@
+/// Kinoko Mobile Core: pure Blood protocol, rich tool analyzer, diff stats, and transcript engine
+/// compiled as an `android-arm64` cdylib (`libkinoko_blood.so`) for `kinoko-android`.
+Package {
+    name: "kinoko_mobile"
+    version: "0.9.0"
+    src: "src"
+    ffi: Ffi { symbols: ["kinoko_*"] }
+}

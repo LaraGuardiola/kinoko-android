@@ -1,0 +1,314 @@
+/// JSON helpers, language detection, rich tool argument/diff/code/image extraction, and summaries.
+namespace kinoko_mobile
+
+pub fn jstr(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn jbool(b: bool) -> std.json.Value { .Bool { value: b } }
+pub fn ju64(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+pub fn ji64(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+pub fn jarr() -> std.json.Value { .List { items: std.buf.new<std.json.Value>() } }
+
+pub fn jpush(mut arr: std.json.Value, val: std.json.Value) {
+    match arr {
+        .List { items } => {
+            let next = items.clone()
+            next.push(val.clone())
+            arr = .List { items: next }
+        },
+        _ => (),
+    }
+}
+
+pub fn parse_opt(text: str) -> Option<std.json.Value> {
+    try { Option.Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => Option.None }
+}
+
+pub fn get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(v.get(key)?)
+    } catch {
+        NotFound { .. } => .None,
+    }
+}
+
+pub fn get_str(v: std.json.Value, key: str) -> Option<str> {
+    match get(v, key) {
+        .Some(.Str { value }) => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn get_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match get(v, key) {
+        .Some(.Bool { value }) => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn get_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match get(v, key) {
+        .Some(inner) => inner.as_i64(),
+        .None => .None,
+    }
+}
+
+pub fn get_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match get(v, key) {
+        .Some(inner) => inner.as_u64(),
+        .None => .None,
+    }
+}
+
+pub fn get_arr(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match get(v, key) {
+        .Some(.List { items }) => {
+            let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+            for i in 0..items.len() { out.push(items[i].clone()) }
+            out
+        },
+        _ => [],
+    }
+}
+
+pub fn one_line(text: str, max: u64) -> str {
+    let out: str = std.text.with_capacity(text.len())
+    let space: bool = false
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b: u8 = text.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            space = true
+            i += 1u64
+        } else {
+            if space && out.len() > 0u64 { out.push(" ") }
+            space = false
+            let d: std.text.Decoded = std.text.decode_char(text, i)
+            let step: u64 = if d.len == 0u64 { 1u64 } else { d.len }
+            out.push(text[i..i + step])
+            i += step
+        }
+    }
+    let trimmed: str = std.text.trim(out)
+    if trimmed.len() > max {
+        let keep: u64 = if max > 1u64 { max - 1u64 } else { 0u64 }
+        let cut: u64 = trimmed.floor_char_boundary(keep)
+        "${trimmed[0..cut].clone()}…"
+    } else {
+        trimmed
+    }
+}
+
+pub fn lang_of_path(path: str) -> str {
+    let base: str = path.clone()
+    let sep: i64 = -1i64
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b == 47u8 || b == 92u8 { sep = i.to_i64() }
+    }
+    if sep >= 0i64 { base = path[(sep + 1i64).to_u64()..path.len()].clone() }
+    let low: str = std.text.ascii_lower_str(base.clone())
+    if low == "dockerfile" { return "Dockerfile" }
+    if low == "makefile" { return "Makefile" }
+    let dot: i64 = -1i64
+    for i in 0..base.len() {
+        if base.byte(i) == 46u8 { dot = i.to_i64() }
+    }
+    if dot <= 0i64 { return "" }
+    let ext: str = low[(dot + 1i64).to_u64()..low.len()].clone()
+    if ext == "blood" { "Blood" }
+    else if ext == "kt" || ext == "kts" { "Kotlin" }
+    else if ext == "ts" || ext == "tsx" { "TypeScript" }
+    else if ext == "js" || ext == "jsx" || ext == "mjs" { "JavaScript" }
+    else if ext == "py" { "Python" }
+    else if ext == "rs" { "Rust" }
+    else if ext == "go" { "Go" }
+    else if ext == "c" || ext == "h" { "C" }
+    else if ext == "cpp" || ext == "cc" || ext == "hpp" { "C++" }
+    else if ext == "java" { "Java" }
+    else if ext == "sh" || ext == "bash" || ext == "zsh" { "Shell" }
+    else if ext == "json" || ext == "jsonl" { "JSON" }
+    else if ext == "yaml" || ext == "yml" { "YAML" }
+    else if ext == "toml" { "TOML" }
+    else if ext == "xml" || ext == "svg" { "XML" }
+    else if ext == "html" || ext == "htm" { "HTML" }
+    else if ext == "css" || ext == "scss" { "CSS" }
+    else if ext == "md" { "Markdown" }
+    else if ext == "sql" { "SQL" }
+    else if ext == "diff" || ext == "patch" { "Diff" }
+    else { ext }
+}
+
+pub fn is_image_path(path: str) -> bool {
+    let low: str = std.text.ascii_lower_str(path)
+    low.ends_with(".png")
+        || low.ends_with(".jpg")
+        || low.ends_with(".jpeg")
+        || low.ends_with(".webp")
+        || low.ends_with(".gif")
+        || low.ends_with(".bmp")
+}
+
+pub fn tool_kind(name: str) -> str {
+    let n: str = std.text.ascii_lower_str(name)
+    if n == "write" || n == "create" { "write" }
+    else if n == "edit" || n == "patch" { "edit" }
+    else if n == "read" || n == "view" { "read" }
+    else if n == "bash" || n == "shell" || n == "exec" { "bash" }
+    else if n == "search" || n == "grep" || n == "glob" { "search" }
+    else if n == "todo" || n == "todos" { "todo" }
+    else { "other" }
+}
+
+pub fn extract_exit_code(output: str) -> Option<i64> {
+    let trimmed: str = std.text.trim_end(output)
+    if !trimmed.ends_with("]") || trimmed.len() == 0u64 { return .None }
+    let open: i64 = -1i64
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == 91u8 { open = i.to_i64() }
+    }
+    if open < 0i64 { return .None }
+    let at: u64 = open.to_u64()
+    if at > 0u64 && trimmed.byte(at - 1u64) != 10u8 { return .None }
+    let inner: str = trimmed[at + 1u64..trimmed.len() - 1u64].clone()
+    if inner.starts_with("exit code ") {
+        let num: str = std.text.trim(inner[10u64..inner.len()].clone())
+        let parsed: Option<i64> = try {
+            Option.Some(std.num.parse_i64(num)?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+            std.Overflow { .. } => Option.None,
+        }
+        return parsed
+    }
+    if inner.starts_with("timed out after ") {
+        return .Some(124i64)
+    }
+    .None
+}
+
+pub fn tool_failed(output: str) -> bool {
+    if output.starts_with("ERROR:") { return true }
+    match extract_exit_code(output) {
+        .Some(code) => code != 0i64,
+        .None => false,
+    }
+}
+
+pub fn line_count(text: str) -> u64 {
+    if text.len() == 0u64 { return 0u64 }
+    let n: u64 = 1u64
+    for i in 0..text.len() {
+        if text.byte(i) == 10u8 { n += 1u64 }
+    }
+    if text.ends_with("\n") && n > 1u64 { n - 1u64 } else { n }
+}
+
+pub fn diff_stats(diff: str) -> (u64, u64) {
+    let added: u64 = 0u64
+    let removed: u64 = 0u64
+    for line in std.text.split(diff, "\n") {
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+            continue
+        }
+        if line.starts_with("+") { added += 1u64 }
+        else if line.starts_with("-") { removed += 1u64 }
+    }
+    (added, removed)
+}
+
+/// Synthesizes a readable unified-style diff from `edit` tool args when no server diff is present.
+pub fn synthesize_edit_diff(args: std.json.Value) -> str {
+    let out: str = ""
+    let edits: Vec<std.json.Value> = get_arr(args.clone(), "edits")
+    if edits.len() > 0u64 {
+        for idx in 0..edits.len() {
+            if idx > 0u64 { out.push("\n@@ hunk ${idx + 1u64} @@\n") }
+            let e: std.json.Value = edits[idx].clone()
+            let old_s: str = get_str(e.clone(), "old") ?? (get_str(e.clone(), "old_string") ?? "")
+            let new_s: str = get_str(e.clone(), "new") ?? (get_str(e, "new_string") ?? "")
+            append_hunk(mut out, old_s, new_s)
+        }
+        return out
+    }
+    let old_s: str = get_str(args.clone(), "old") ?? (get_str(args.clone(), "old_string") ?? "")
+    let new_s: str = get_str(args.clone(), "new") ?? (get_str(args, "new_string") ?? "")
+    if old_s.len() > 0u64 || new_s.len() > 0u64 {
+        append_hunk(mut out, old_s, new_s)
+    }
+    out
+}
+
+priv fn append_hunk(mut out: str, old_s: str, new_s: str) {
+    if old_s.len() > 0u64 {
+        for line in std.text.split(old_s, "\n") {
+            out.push("-")
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    if new_s.len() > 0u64 {
+        for line in std.text.split(new_s, "\n") {
+            out.push("+")
+            out.push(line)
+            out.push("\n")
+        }
+    }
+}
+
+pub fn extract_todos(args: std.json.Value) -> Vec<std.json.Value> {
+    let items: Vec<std.json.Value> = get_arr(args.clone(), "todos")
+    let list: Vec<std.json.Value> = if items.len() > 0u64 { items } else { get_arr(args, "items") }
+    let out: Vec<std.json.Value> = []
+    for item in list {
+        let text: str = get_str(item.clone(), "content") ?? (get_str(item.clone(), "text") ?? (get_str(item.clone(), "title") ?? ""))
+        let status: str = get_str(item, "status") ?? "pending"
+        if text.len() > 0u64 {
+            let o: std.json.ObjectBuilder = std.json.object()
+            o.push("text", jstr(text))
+            o.push("status", jstr(status))
+            out.push(o.finish())
+        }
+    }
+    out
+}
+
+pub fn summarize_tool(name: str, args: std.json.Value) -> str {
+    let k: str = tool_kind(name)
+    if k == "read" || k == "write" || k == "edit" {
+        let p: str = get_str(args.clone(), "path") ?? ""
+        if p.len() > 0u64 { return one_line(p, 140u64) }
+    } else if k == "bash" {
+        let c: str = get_str(args.clone(), "command") ?? (get_str(args.clone(), "cmd") ?? "")
+        if c.len() > 0u64 { return one_line(c, 140u64) }
+    } else if k == "search" {
+        let pat: str = get_str(args.clone(), "pattern") ?? ""
+        let path: str = get_str(args.clone(), "path") ?? ""
+        if pat.len() > 0u64 && path.len() > 0u64 { return one_line("${pat} in ${path}", 140u64) }
+        if pat.len() > 0u64 { return one_line(pat, 140u64) }
+        if path.len() > 0u64 { return one_line(path, 140u64) }
+    } else if k == "todo" {
+        let todos: Vec<std.json.Value> = extract_todos(args.clone())
+        if todos.len() > 0u64 {
+            let done: u64 = 0u64
+            let active: str = ""
+            for t in todos.clone() {
+                let st: str = get_str(t.clone(), "status") ?? ""
+                if st == "done" || st == "completed" { done += 1u64 }
+                else if active.len() == 0u64 { active = get_str(t, "text") ?? "" }
+            }
+            if active.len() > 0u64 { return one_line("${done}/${todos.len()} · ${active}", 140u64) }
+            return "${done}/${todos.len()} · all done"
+        }
+    }
+    let keys: [str; 7] = ["path", "cmd", "command", "pattern", "query", "url", "action"]
+    for key in keys {
+        match get_str(args, key) {
+            .Some(v) if v.len() > 0u64 => return one_line(v, 140u64),
+            _ => (),
+        }
+    }
+    match args {
+        .Object { keys, .. } if keys.len() == 0u64 => "",
+        .Null => "",
+        _ => one_line(std.json.encode<std.json.Value>(args), 140u64),
+    }
+}

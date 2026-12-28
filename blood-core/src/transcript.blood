@@ -1,0 +1,559 @@
+/// Pure Blood transcript state machine: turns `history` and live `AgentEvent`s into rich
+/// structured items (including write code, edit diffs + stats, read images/previews, bash commands
+/// + exit codes, search patterns, and todo checklists).
+namespace kinoko_mobile
+
+pub struct ToolRec {
+    pub key: str,
+    pub name: str,
+    pub kind: str,
+    pub summary: str,
+    pub path: str = "",
+    pub lang: str = "",
+    pub command: str = "",
+    pub pattern: str = "",
+    pub code: str = "",
+    pub diff: str = "",
+    pub added: u64 = 0u64,
+    pub removed: u64 = 0u64,
+    pub output: Option<str> = .None,
+    pub exit_code: Option<i64> = .None,
+    pub images: Vec<std.json.Value> = [],
+    pub todos: Vec<std.json.Value> = [],
+    pub is_image: bool = false,
+    pub running: bool = false,
+    pub failed: bool = false,
+}
+
+pub enum TItem {
+    User { key: str, text: str, images: u64, steer: bool },
+    Assistant { key: str, text: str, thinking: str, streaming: bool },
+    Tool { rec: ToolRec },
+    Notice { key: str, text: str, tone: str },
+}
+
+pub struct TranscriptState {
+    pub items: Vec<TItem> = [],
+    pub running: bool = false,
+    pub status: Option<str> = .None,
+    pub queued: Vec<str> = [],
+    pub seq: u64 = 0u64,
+}
+
+priv fn next_key(mut st: TranscriptState, prefix: str) -> str {
+    st.seq += 1u64
+    "${prefix}${st.seq}"
+}
+
+priv fn find_tool(st: TranscriptState, id: str) -> Option<u64> {
+    for i in 0..st.items.len() {
+        match st.items[i] {
+            TItem.Tool { rec } if rec.key == id => return .Some(i),
+            _ => (),
+        }
+    }
+    .None
+}
+
+priv fn make_tool_from_call(id: str, name: str, args: std.json.Value) -> ToolRec {
+    let kind: str = tool_kind(name.clone())
+    let path: str = get_str(args.clone(), "path") ?? ""
+    let lang: str = if path.len() > 0u64 { lang_of_path(path.clone()) } else { "" }
+    let command: str = if kind == "bash" {
+        get_str(args.clone(), "command") ?? (get_str(args.clone(), "cmd") ?? "")
+    } else { "" }
+    let pattern: str = if kind == "search" { get_str(args.clone(), "pattern") ?? "" } else { "" }
+    let code: str = if kind == "write" { get_str(args.clone(), "content") ?? "" } else { "" }
+    let diff: str = if kind == "edit" { synthesize_edit_diff(args.clone()) } else { "" }
+    let (added, removed): (u64, u64) = if diff.len() > 0u64 { diff_stats(diff.clone()) } else { (0u64, 0u64) }
+    let todos: Vec<std.json.Value> = if kind == "todo" { extract_todos(args.clone()) } else { [] }
+    let is_img: bool = if kind == "read" && path.len() > 0u64 { is_image_path(path.clone()) } else { false }
+    ToolRec {
+        key: id.clone(),
+        name: name.clone(),
+        kind,
+        summary: summarize_tool(name, args),
+        path,
+        lang,
+        command,
+        pattern,
+        code,
+        diff,
+        added,
+        removed,
+        todos,
+        is_image: is_img,
+    }
+}
+
+priv fn merge_tool_call(mut st: TranscriptState, id: str, name: str, args: std.json.Value, set_running: Option<bool>) {
+    match find_tool(st, id.clone()) {
+        .None => {
+            let rec: ToolRec = make_tool_from_call(id, name, args)
+            if set_running is .Some(r) { rec.running = r }
+            st.items.push(TItem.Tool { rec })
+        },
+        .Some(idx) => {
+            match st.items[idx].clone() {
+                TItem.Tool { rec } => {
+                    let next: ToolRec = rec.clone()
+                    if (next.name == "tool" || next.name.len() == 0u64) && name.len() > 0u64 {
+                        next.name = name.clone()
+                        next.kind = tool_kind(name.clone())
+                    }
+                    if !(args is .Null) {
+                        let fresh: ToolRec = make_tool_from_call(id, next.name.clone(), args)
+                        if next.summary.len() == 0u64 && fresh.summary.len() > 0u64 { next.summary = fresh.summary }
+                        if next.path.len() == 0u64 && fresh.path.len() > 0u64 { next.path = fresh.path }
+                        if next.lang.len() == 0u64 && fresh.lang.len() > 0u64 { next.lang = fresh.lang }
+                        if next.command.len() == 0u64 && fresh.command.len() > 0u64 { next.command = fresh.command }
+                        if next.pattern.len() == 0u64 && fresh.pattern.len() > 0u64 { next.pattern = fresh.pattern }
+                        if next.code.len() == 0u64 && fresh.code.len() > 0u64 { next.code = fresh.code }
+                        if next.diff.len() == 0u64 && fresh.diff.len() > 0u64 {
+                            next.diff = fresh.diff
+                            next.added = fresh.added
+                            next.removed = fresh.removed
+                        }
+                        if next.todos.len() == 0u64 && fresh.todos.len() > 0u64 { next.todos = fresh.todos }
+                        if fresh.is_image { next.is_image = true }
+                    }
+                    if set_running is .Some(r) { next.running = r }
+                    st.items[idx] = TItem.Tool { rec: next }
+                },
+                _ => (),
+            }
+        },
+    }
+}
+
+priv fn apply_tool_result(
+    mut st: TranscriptState,
+    id: str,
+    name: str,
+    args: std.json.Value,
+    output: str,
+    diff_opt: Option<str>,
+    code_opt: Option<str>,
+    images: Vec<std.json.Value>,
+    mark_done: bool,
+) {
+    merge_tool_call(mut st, id.clone(), name, args, if mark_done { .Some(false) } else { .None })
+    match find_tool(st, id) {
+        .Some(idx) => match st.items[idx].clone() {
+            TItem.Tool { rec } => {
+                let next: ToolRec = rec.clone()
+                next.output = .Some(output.clone())
+                next.exit_code = extract_exit_code(output.clone())
+                next.failed = tool_failed(output.clone())
+                match diff_opt {
+                    .Some(d) if d.len() > 0u64 => {
+                        next.diff = d.clone()
+                        let (a, r): (u64, u64) = diff_stats(d)
+                        next.added = a
+                        next.removed = r
+                    },
+                    _ => (),
+                }
+                match code_opt {
+                    .Some(c) if c.len() > 0u64 => { next.code = c.clone() },
+                    _ => (),
+                }
+                if images.len() > 0u64 {
+                    next.images = images.clone()
+                    next.is_image = true
+                }
+                if mark_done { next.running = false }
+                st.items[idx] = TItem.Tool { rec: next }
+            },
+            _ => (),
+        },
+        .None => (),
+    }
+}
+
+priv fn ensure_streaming(mut st: TranscriptState) -> u64 {
+    if st.items.len() > 0u64 {
+        let last_idx: u64 = st.items.len() - 1u64
+        match st.items[last_idx] {
+            TItem.Assistant { streaming: true, .. } => return last_idx,
+            _ => (),
+        }
+    }
+    let key: str = next_key(mut st, "a")
+    st.items.push(TItem.Assistant { key, text: "", thinking: "", streaming: true })
+    st.items.len() - 1u64
+}
+
+priv fn finish_streaming(mut st: TranscriptState) {
+    for i in 0..st.items.len() {
+        match st.items[i].clone() {
+            TItem.Assistant { key, text, thinking, streaming: true } => {
+                st.items[i] = TItem.Assistant { key, text, thinking, streaming: false }
+            },
+            TItem.Tool { rec } if rec.running => {
+                let next: ToolRec = rec.clone()
+                next.running = false
+                st.items[i] = TItem.Tool { rec: next }
+            },
+            _ => (),
+        }
+    }
+}
+
+priv fn push_notice(mut st: TranscriptState, text: str, tone: str) {
+    let key: str = next_key(mut st, "n")
+    st.items.push(TItem.Notice { key, text: text.clone(), tone: tone.clone() })
+}
+
+pub fn apply_event_state(mut st: TranscriptState, ev: std.json.Value) {
+    let kind: str = get_str(ev.clone(), "type") ?? ""
+    if kind == "run_start" {
+        let prompt: str = get_str(ev, "prompt") ?? ""
+        let dup: bool = false
+        if st.items.len() > 0u64 {
+            match st.items[st.items.len() - 1u64] {
+                TItem.User { text, .. } if text == prompt => dup = true,
+                _ => (),
+            }
+        }
+        if !dup && prompt.len() > 0u64 {
+            let key: str = next_key(mut st, "u")
+            st.items.push(TItem.User { key, text: prompt, images: 0u64, steer: false })
+        }
+        st.running = true
+        st.status = .Some("starting")
+    } else if kind == "request_start" {
+        st.status = .Some("reading the prompt")
+    } else if kind == "first_token" {
+        st.status = .Some("thinking")
+    } else if kind == "thinking_delta" {
+        let idx: u64 = ensure_streaming(mut st)
+        let delta: str = get_str(ev, "delta") ?? ""
+        match st.items[idx].clone() {
+            TItem.Assistant { key, text, thinking, streaming } => {
+                st.items[idx] = TItem.Assistant { key, text, thinking: "${thinking}${delta}", streaming }
+            },
+            _ => (),
+        }
+        st.status = .Some("thinking")
+    } else if kind == "message_delta" {
+        let idx: u64 = ensure_streaming(mut st)
+        let delta: str = get_str(ev, "delta") ?? ""
+        match st.items[idx].clone() {
+            TItem.Assistant { key, text, thinking, streaming } => {
+                st.items[idx] = TItem.Assistant { key, text: "${text}${delta}", thinking, streaming }
+            },
+            _ => (),
+        }
+        st.status = .Some("writing")
+    } else if kind == "message_end" {
+        let m_opt: Option<std.json.Value> = get(ev, "message")
+        let .Some(m) = m_opt else { return }
+        if (get_str(m.clone(), "role") ?? "") != "assistant" { return }
+        let content: str = get_str(m.clone(), "content") ?? ""
+        let thinking_opt: Option<str> = get_str(m.clone(), "thinking")
+        let has_stream: bool = false
+        if st.items.len() > 0u64 {
+            let last_idx: u64 = st.items.len() - 1u64
+            match st.items[last_idx].clone() {
+                TItem.Assistant { key, thinking: prev_t, streaming: true, .. } => {
+                    has_stream = true
+                    let final_t: str = match thinking_opt.clone() {
+                        .Some(v) => v,
+                        .None => prev_t,
+                    }
+                    if std.text.trim(content.clone()).len() == 0u64 && std.text.trim(final_t.clone()).len() == 0u64 {
+                        let _ = st.items.try_pop()
+                    } else {
+                        st.items[last_idx] = TItem.Assistant { key, text: content.clone(), thinking: final_t, streaming: false }
+                    }
+                },
+                _ => (),
+            }
+        }
+        if !has_stream && std.text.trim(content.clone()).len() > 0u64 {
+            let key: str = next_key(mut st, "a")
+            let t_str: str = match thinking_opt.clone() { .Some(v) => v, .None => "" }
+            st.items.push(TItem.Assistant { key, text: content, thinking: t_str, streaming: false })
+        }
+        for c in get_arr(m, "toolCalls") {
+            let cid: str = get_str(c.clone(), "id") ?? ""
+            let cname: str = get_str(c.clone(), "name") ?? ""
+            let cargs: std.json.Value = get(c, "args") ?? .Null
+            if cid.len() > 0u64 { merge_tool_call(mut st, cid, cname, cargs, .None) }
+        }
+    } else if kind == "tool_pending" {
+        let name: str = get_str(ev, "name") ?? "tool"
+        st.status = .Some("writing a ${name} call")
+    } else if kind == "tool_start" {
+        match get(ev, "call") {
+            .Some(c) => {
+                let cid: str = get_str(c.clone(), "id") ?? ""
+                let cname: str = get_str(c.clone(), "name") ?? ""
+                let cargs: std.json.Value = get(c, "args") ?? .Null
+                if cid.len() > 0u64 {
+                    merge_tool_call(mut st, cid, cname.clone(), cargs, .Some(true))
+                    st.status = .Some("running ${cname}")
+                }
+            },
+            .None => (),
+        }
+    } else if kind == "tool_output" {
+        match get(ev.clone(), "call") {
+            .Some(c) => {
+                let cid: str = get_str(c.clone(), "id") ?? ""
+                let cname: str = get_str(c.clone(), "name") ?? ""
+                let cargs: std.json.Value = get(c, "args") ?? .Null
+                let output: str = get_str(ev.clone(), "output") ?? ""
+                let diff_opt: Option<str> = get_str(ev.clone(), "diff")
+                let code_opt: Option<str> = get_str(ev.clone(), "code")
+                let images: Vec<std.json.Value> = get_arr(ev, "images")
+                if cid.len() > 0u64 {
+                    apply_tool_result(mut st, cid, cname, cargs, output, diff_opt, code_opt, images, false)
+                }
+            },
+            .None => (),
+        }
+    } else if kind == "tool_end" {
+        match get(ev, "call") {
+            .Some(c) => {
+                let cid: str = get_str(c.clone(), "id") ?? ""
+                let cname: str = get_str(c.clone(), "name") ?? ""
+                let cargs: std.json.Value = get(c, "args") ?? .Null
+                if cid.len() > 0u64 {
+                    merge_tool_call(mut st, cid, cname, cargs, .Some(false))
+                    st.status = .Some("thinking")
+                }
+            },
+            .None => (),
+        }
+    } else if kind == "queue_change" {
+        let q: Vec<str> = []
+        for s in get_arr(ev.clone(), "steer") {
+            if s.as_str() is .Some(v) { q.push(v) }
+        }
+        for s in get_arr(ev, "followUp") {
+            if s.as_str() is .Some(v) { q.push(v) }
+        }
+        st.queued = q
+    } else if kind == "delivered" {
+        let key: str = next_key(mut st, "u")
+        st.items.push(TItem.User { key, text: get_str(ev, "text") ?? "", images: 0u64, steer: true })
+    } else if kind == "compacting" {
+        st.status = .Some("summarising the history")
+    } else if kind == "compacted" {
+        push_notice(mut st, "the history was summarised to save room", "info")
+    } else if kind == "retry" {
+        let a: u64 = get_u64(ev.clone(), "attempt") ?? 0u64
+        let of: u64 = get_u64(ev.clone(), "of") ?? 0u64
+        let err: str = get_str(ev, "error") ?? ""
+        push_notice(mut st, "retrying (${a}/${of}): ${err}", "warn")
+    } else if kind == "run_end" {
+        finish_streaming(mut st)
+        st.running = false
+        st.status = .None
+        st.queued = []
+        let reason: str = get_str(ev.clone(), "reason") ?? ""
+        if reason == "aborted" {
+            push_notice(mut st, "stopped", "warn")
+        } else if reason == "error" {
+            let detail: str = get_str(ev, "detail") ?? ""
+            push_notice(mut st, if detail.len() > 0u64 { detail } else { "the run failed" }, "error")
+        } else if reason == "limit" {
+            let detail: str = get_str(ev, "detail") ?? ""
+            push_notice(mut st, "stopped at a limit: ${detail}", "warn")
+        }
+    }
+}
+
+pub fn build_transcript_state(history: std.json.Value) -> TranscriptState {
+    let st: TranscriptState = TranscriptState {}
+    for m in get_arr(history.clone(), "messages") {
+        let role: str = get_str(m.clone(), "role") ?? ""
+        let content: str = get_str(m.clone(), "content") ?? ""
+        if role == "user" {
+            if !content.starts_with("[kinoko]") {
+                let key: str = next_key(mut st, "u")
+                let imgs: u64 = get_arr(m, "images").len()
+                st.items.push(TItem.User { key, text: content, images: imgs, steer: false })
+            }
+        } else if role == "assistant" {
+            let thinking: str = get_str(m.clone(), "thinking") ?? ""
+            if std.text.trim(content.clone()).len() > 0u64 || std.text.trim(thinking.clone()).len() > 0u64 {
+                let key: str = next_key(mut st, "a")
+                st.items.push(TItem.Assistant { key, text: content, thinking, streaming: false })
+            }
+            for c in get_arr(m.clone(), "toolCalls") {
+                let cid: str = get_str(c.clone(), "id") ?? ""
+                let cname: str = get_str(c.clone(), "name") ?? ""
+                let cargs: std.json.Value = get(c, "args") ?? .Null
+                if cid.len() > 0u64 { merge_tool_call(mut st, cid, cname, cargs, .None) }
+            }
+            if (get_str(m, "stop") ?? "") == "aborted" {
+                push_notice(mut st, "stopped", "warn")
+            }
+        } else if role == "tool" {
+            let cid: str = get_str(m.clone(), "toolCallId") ?? ""
+            let diff_opt: Option<str> = get_str(m.clone(), "diff")
+            let code_opt: Option<str> = get_str(m.clone(), "code")
+            let images: Vec<std.json.Value> = get_arr(m, "images")
+            if cid.len() > 0u64 {
+                apply_tool_result(mut st, cid, "tool", .Null, content, diff_opt, code_opt, images, true)
+            }
+        }
+    }
+    let running: bool = get_bool(history.clone(), "running") ?? false
+    st.running = running
+    if running { st.status = .Some("working") }
+    for ev in get_arr(history, "live") {
+        apply_event_state(mut st, ev)
+    }
+    st
+}
+
+pub fn transcript_to_json(st: TranscriptState) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    let arr: std.json.Value = jarr()
+    for item in st.items {
+        jpush(mut arr, item_to_json(item))
+    }
+    o.push("items", arr)
+    o.push("running", jbool(st.running))
+    match st.status {
+        .Some(s) => o.push("status", jstr(s)),
+        .None => (),
+    }
+    let q: std.json.Value = jarr()
+    for s in st.queued { jpush(mut q, jstr(s)) }
+    o.push("queued", q)
+    o.push("seq", ju64(st.seq))
+    o.finish()
+}
+
+priv fn item_to_json(item: TItem) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    match item {
+        TItem.User { key, text, images, steer } => {
+            o.push("type", jstr("user"))
+            o.push("key", jstr(key))
+            o.push("text", jstr(text))
+            o.push("images", ju64(images))
+            o.push("steer", jbool(steer))
+        },
+        TItem.Assistant { key, text, thinking, streaming } => {
+            o.push("type", jstr("assistant"))
+            o.push("key", jstr(key))
+            o.push("text", jstr(text))
+            o.push("thinking", jstr(thinking))
+            o.push("streaming", jbool(streaming))
+        },
+        TItem.Tool { rec } => {
+            o.push("type", jstr("tool"))
+            o.push("key", jstr(rec.key))
+            o.push("name", jstr(rec.name))
+            o.push("kind", jstr(rec.kind))
+            o.push("summary", jstr(rec.summary))
+            if rec.path.len() > 0u64 { o.push("path", jstr(rec.path)) }
+            if rec.lang.len() > 0u64 { o.push("lang", jstr(rec.lang)) }
+            if rec.command.len() > 0u64 { o.push("command", jstr(rec.command)) }
+            if rec.pattern.len() > 0u64 { o.push("pattern", jstr(rec.pattern)) }
+            if rec.code.len() > 0u64 {
+                o.push("code", jstr(rec.code.clone()))
+                o.push("lineCount", ju64(line_count(rec.code)))
+            }
+            if rec.diff.len() > 0u64 {
+                o.push("diff", jstr(rec.diff))
+                o.push("added", ju64(rec.added))
+                o.push("removed", ju64(rec.removed))
+            }
+            match rec.output {
+                .Some(out) => o.push("output", jstr(out)),
+                .None => (),
+            }
+            match rec.exit_code {
+                .Some(code) => o.push("exitCode", ji64(code)),
+                .None => (),
+            }
+            if rec.images.len() > 0u64 {
+                let ia: std.json.Value = jarr()
+                for im in rec.images { jpush(mut ia, im) }
+                o.push("images", ia)
+            }
+            if rec.todos.len() > 0u64 {
+                let ta: std.json.Value = jarr()
+                for td in rec.todos { jpush(mut ta, td) }
+                o.push("todos", ta)
+            }
+            if rec.is_image { o.push("isImage", jbool(true)) }
+            o.push("running", jbool(rec.running))
+            o.push("failed", jbool(rec.failed))
+        },
+        TItem.Notice { key, text, tone } => {
+            o.push("type", jstr("notice"))
+            o.push("key", jstr(key))
+            o.push("text", jstr(text))
+            o.push("tone", jstr(tone))
+        },
+    }
+    o.finish()
+}
+
+pub fn transcript_from_json(v: std.json.Value) -> TranscriptState {
+    let st: TranscriptState = TranscriptState {
+        running: get_bool(v.clone(), "running") ?? false,
+        status: get_str(v.clone(), "status"),
+        seq: get_u64(v.clone(), "seq") ?? 0u64,
+    }
+    for s in get_arr(v.clone(), "queued") {
+        if s.as_str() is .Some(q) { st.queued.push(q) }
+    }
+    for it in get_arr(v, "items") {
+        let kind: str = get_str(it.clone(), "type") ?? ""
+        let key: str = get_str(it.clone(), "key") ?? ""
+        if kind == "user" {
+            st.items.push(TItem.User {
+                key,
+                text: get_str(it.clone(), "text") ?? "",
+                images: get_u64(it.clone(), "images") ?? 0u64,
+                steer: get_bool(it, "steer") ?? false,
+            })
+        } else if kind == "assistant" {
+            st.items.push(TItem.Assistant {
+                key,
+                text: get_str(it.clone(), "text") ?? "",
+                thinking: get_str(it.clone(), "thinking") ?? "",
+                streaming: get_bool(it, "streaming") ?? false,
+            })
+        } else if kind == "notice" {
+            st.items.push(TItem.Notice {
+                key,
+                text: get_str(it.clone(), "text") ?? "",
+                tone: get_str(it, "tone") ?? "info",
+            })
+        } else if kind == "tool" {
+            let rec: ToolRec = ToolRec {
+                key,
+                name: get_str(it.clone(), "name") ?? "tool",
+                kind: get_str(it.clone(), "kind") ?? "other",
+                summary: get_str(it.clone(), "summary") ?? "",
+                path: get_str(it.clone(), "path") ?? "",
+                lang: get_str(it.clone(), "lang") ?? "",
+                command: get_str(it.clone(), "command") ?? "",
+                pattern: get_str(it.clone(), "pattern") ?? "",
+                code: get_str(it.clone(), "code") ?? "",
+                diff: get_str(it.clone(), "diff") ?? "",
+                added: get_u64(it.clone(), "added") ?? 0u64,
+                removed: get_u64(it.clone(), "removed") ?? 0u64,
+                output: get_str(it.clone(), "output"),
+                exit_code: get_i64(it.clone(), "exitCode"),
+                images: get_arr(it.clone(), "images"),
+                todos: get_arr(it.clone(), "todos"),
+                is_image: get_bool(it.clone(), "isImage") ?? false,
+                running: get_bool(it.clone(), "running") ?? false,
+                failed: get_bool(it, "failed") ?? false,
+            }
+            st.items.push(TItem.Tool { rec })
+        }
+    }
+    st
+}

@@ -17,6 +17,10 @@ enum class AgentState { STARTING, IDLE, RUNNING, EXITED;
     }
 }
 
+data class ImageData(val mime: String, val data: String)
+
+data class TodoEntry(val text: String, val status: String)
+
 data class AgentInfo(
     val id: String,
     /** "app": started from here (or another device); "terminal": a kinoko TUI linked to the hub. */
@@ -38,14 +42,24 @@ data class AgentInfo(
     val approval: Approval? = null,
     /** Background shells running in it; null when none. */
     val jobs: Int? = null,
+    /** Session driver kind ("kinoko" | "pty" | "harness") for future universal terminals. */
+    val kind: String = "kinoko",
+    /** Harness label ("kinoko", "claude", "codex", "bash", "tmux", ...). */
+    val harness: String? = null,
+    /** Which paired PC owns this agent (populated client-side for multi-PC views). */
+    val hostId: String = "",
+    val hostName: String = "",
 ) {
     val terminal: Boolean get() = origin == "terminal"
+
+    /** Global unique key across multiple paired PCs. */
+    val globalKey: String get() = if (hostId.isBlank()) id else "$hostId::$id"
 
     /** The model's name without its path and file extension. */
     val modelName: String get() = model.substringAfterLast('/').removeSuffix(".gguf")
 
     companion object {
-        fun from(o: JSONObject) = AgentInfo(
+        fun from(o: JSONObject, hostId: String = "", hostName: String = "") = AgentInfo(
             id = o.optString("id"),
             origin = o.optString("origin", "app"),
             cwd = o.optString("cwd"),
@@ -61,11 +75,17 @@ data class AgentInfo(
             last = o.optStringOrNull("last"),
             approval = o.optJSONObject("approval")?.let(Approval::from),
             jobs = o.optInt("jobs", 0).takeIf { it > 0 },
+            kind = o.optString("kind", "kinoko").ifBlank { "kinoko" },
+            harness = o.optStringOrNull("harness"),
+            hostId = hostId,
+            hostName = hostName,
         )
     }
 }
 
 data class ToolCall(val id: String, val name: String, val args: JSONObject) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("args", args)
+
     companion object {
         fun from(o: JSONObject) = ToolCall(o.optString("id"), o.optString("name"), o.optJSONObject("args") ?: JSONObject())
     }
@@ -96,18 +116,49 @@ data class Message(
     val toolCallId: String?,
     val images: Int,
     val stop: String?,
+    val diff: String? = null,
+    val code: String? = null,
+    val imagePayloads: List<ImageData> = emptyList(),
 ) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("role", role)
+        put("content", content)
+        if (thinking != null) put("thinking", thinking)
+        if (toolCalls.isNotEmpty()) put("toolCalls", JSONArray().apply { toolCalls.forEach { put(it.toJson()) } })
+        if (toolCallId != null) put("toolCallId", toolCallId)
+        if (imagePayloads.isNotEmpty()) {
+            put("images", JSONArray().apply { imagePayloads.forEach { put(JSONObject().put("mime", it.mime).put("data", it.data)) } })
+        } else if (images > 0) {
+            put("images", JSONArray().apply { repeat(images) { put(JSONObject().put("mime", "image/png").put("data", "")) } })
+        }
+        if (diff != null) put("diff", diff)
+        if (code != null) put("code", code)
+        if (stop != null) put("stop", stop)
+    }
+
     companion object {
-        fun from(o: JSONObject) = Message(
-            id = o.optString("id"),
-            role = o.optString("role"),
-            content = o.optString("content"),
-            thinking = o.optStringOrNull("thinking"),
-            toolCalls = o.optJSONArray("toolCalls").objects().map(ToolCall::from),
-            toolCallId = o.optStringOrNull("toolCallId"),
-            images = o.optJSONArray("images")?.length() ?: 0,
-            stop = o.optStringOrNull("stop"),
-        )
+        fun from(o: JSONObject): Message {
+            val imgArr = o.optJSONArray("images").objects()
+            val payloads = imgArr.mapNotNull { im ->
+                val mime = im.optStringOrNull("mime") ?: return@mapNotNull null
+                val data = im.optString("data")
+                if (data.isNotBlank()) ImageData(mime, data) else null
+            }
+            return Message(
+                id = o.optString("id"),
+                role = o.optString("role"),
+                content = o.optString("content"),
+                thinking = o.optStringOrNull("thinking"),
+                toolCalls = o.optJSONArray("toolCalls").objects().map(ToolCall::from),
+                toolCallId = o.optStringOrNull("toolCallId"),
+                images = imgArr.size,
+                stop = o.optStringOrNull("stop"),
+                diff = o.optStringOrNull("diff"),
+                code = o.optStringOrNull("code"),
+                imagePayloads = payloads,
+            )
+        }
     }
 }
 
@@ -148,7 +199,14 @@ data class CommandResult(val title: String?, val text: String?, val items: List<
 
 /** What the computer sends over the WebSocket. */
 sealed interface Incoming {
-    data class Hello(val version: String, val device: String, val agents: List<AgentInfo>, val lan: Lan? = null, val profile: String? = null) : Incoming
+    data class Hello(
+        val version: String,
+        val device: String,
+        val agents: List<AgentInfo>,
+        val lan: Lan? = null,
+        val profile: String? = null,
+        val hostName: String? = null,
+    ) : Incoming
     /** The profile in use changed on the computer: its mushroom. */
     data class Profile(val name: String?) : Incoming
     data class Agents(val agents: List<AgentInfo>) : Incoming
@@ -166,16 +224,23 @@ sealed interface Incoming {
     companion object {
         fun parse(text: String): Incoming? {
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
-            val agents = { o.optJSONArray("agents").objects().map(AgentInfo::from) }
+            val agents = { o.optJSONArray("agents").objects().map { AgentInfo.from(it) } }
             return when (o.optString("type")) {
-                "hello" -> Hello(o.optString("version"), o.optJSONObject("device")?.optString("name") ?: "", agents(), Lan.from(o.optJSONObject("lan")), o.optStringOrNull("profile"))
+                "hello" -> Hello(
+                    o.optString("version"),
+                    o.optJSONObject("device")?.optString("name") ?: "",
+                    agents(),
+                    Lan.from(o.optJSONObject("lan")),
+                    o.optStringOrNull("profile"),
+                    o.optJSONObject("host")?.optStringOrNull("name"),
+                )
                 "profile" -> Profile(o.optStringOrNull("profile"))
                 "agents" -> Agents(agents())
                 "projects" -> Projects(o.optJSONArray("projects").objects().map(Project::from))
                 "folders" -> Folders(o.optString("path"), o.optJSONArray("folders")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList())
                 "history" -> History(
                     o.optString("agent"),
-                    o.optJSONObject("info")?.let(AgentInfo::from),
+                    o.optJSONObject("info")?.let { AgentInfo.from(it) },
                     o.optJSONArray("messages").objects().map(Message::from),
                     o.optJSONArray("live").objects(),
                 )
@@ -183,7 +248,7 @@ sealed interface Incoming {
                 "commands" -> Commands(o.optString("agent"), o.optJSONArray("commands").objects().map { CommandInfo(it.optString("name"), it.optString("description"), it.optString("kind")) })
                 "rendered" -> Rendered(o.optStringOrNull("id"), o.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList())
                 "command_result" -> Ran(o.optStringOrNull("id"), o.optString("agent"), CommandResult.from(o.optJSONObject("result") ?: JSONObject()))
-                "ok" -> Ok(o.optStringOrNull("id"), o.optJSONObject("agent")?.let(AgentInfo::from), o.optStringOrNull("text"))
+                "ok" -> Ok(o.optStringOrNull("id"), o.optJSONObject("agent")?.let { AgentInfo.from(it) }, o.optStringOrNull("text"))
                 "error" -> Error(o.optStringOrNull("id"), o.optString("detail", "refused"))
                 else -> null
             }
@@ -193,14 +258,14 @@ sealed interface Incoming {
 
 /** The agents whose run ended between two lists: working before, not any more (or gone). */
 fun ended(before: List<AgentInfo>, after: List<AgentInfo>): List<AgentInfo> {
-    val was = before.associateBy { it.id }
-    return after.filter { was[it.id]?.state == AgentState.RUNNING && it.state != AgentState.RUNNING }
+    val was = before.associateBy { it.globalKey }
+    return after.filter { was[it.globalKey]?.state == AgentState.RUNNING && it.state != AgentState.RUNNING }
 }
 
 /** The agents that started waiting for an answer between two lists (a new request, not one already seen). */
 fun asking(before: List<AgentInfo>, after: List<AgentInfo>): List<AgentInfo> {
-    val was = before.associate { it.id to it.approval?.id }
-    return after.filter { it.approval != null && was[it.id] != it.approval.id }
+    val was = before.associate { it.globalKey to it.approval?.id }
+    return after.filter { it.approval != null && was[it.globalKey] != it.approval.id }
 }
 
 /** The requests answered (or gone) between two lists: their ids. */
@@ -209,7 +274,6 @@ fun answered(before: List<AgentInfo>, after: List<AgentInfo>): List<String> {
     return before.mapNotNull { it.approval?.id }.filter { it !in now }
 }
 
-/** A pairing link from the computer's QR code: kinoko://pair?u=<url>&c=<code>. */
 /** The computer on the local network: its https address and its certificate's fingerprint (pinned). */
 data class Lan(val url: String, val pin: String) {
     val ws: String get() = url.replaceFirst("https://", "wss://") + "/v1/ws"

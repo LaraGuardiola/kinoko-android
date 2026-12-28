@@ -28,22 +28,28 @@ import dev.kinoko.app.data.Approval
  *  The first answer from anywhere wins; when another client answers, the card simply goes. */
 @Composable
 fun ApprovalCard(approval: Approval, onAnswer: (allow: Boolean, remember: Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).background(Kinoko.panel, RoundedCornerShape(16.dp)).padding(14.dp)) {
-        Text("🔐 wants to run", fontWeight = FontWeight.SemiBold, color = Kinoko.cream)
-        Text(approval.reason, style = MaterialTheme.typography.labelSmall, color = Kinoko.muted, modifier = Modifier.padding(top = 2.dp))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .background(Kinoko.panel, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+    ) {
+        Text("Approval required", fontFamily = StudioSerif, fontSize = 20.sp, color = Kinoko.brassHi)
+        Text(approval.reason, fontFamily = StudioMono, fontSize = 11.5.sp, color = Kinoko.muted, modifier = Modifier.padding(top = 2.dp))
         Text(
             approval.command,
-            fontFamily = Mono,
-            fontSize = 13.sp,
+            fontFamily = StudioMono,
+            fontSize = 12.5.sp,
             lineHeight = 18.sp,
-            color = Kinoko.cream,
+            color = Kinoko.text,
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).background(Kinoko.night, RoundedCornerShape(10.dp)).heightIn(max = 140.dp)
                 .verticalScroll(rememberScrollState()).padding(10.dp),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { onAnswer(true, false) }, colors = ButtonDefaults.buttonColors(containerColor = Kinoko.green, contentColor = Kinoko.night)) { Text("Allow") }
-            OutlinedButton(onClick = { onAnswer(false, false) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = Kinoko.softRed)) { Text("Deny") }
-            TextButton(onClick = { onAnswer(true, true) }, colors = ButtonDefaults.textButtonColors(contentColor = Kinoko.cream)) { Text("For this session") }
+            Button(onClick = { onAnswer(true, false) }, colors = ButtonDefaults.buttonColors(containerColor = Kinoko.sage, contentColor = Kinoko.night)) { Text("Allow") }
+            OutlinedButton(onClick = { onAnswer(false, false) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = Kinoko.rust)) { Text("Deny") }
+            TextButton(onClick = { onAnswer(true, true) }, colors = ButtonDefaults.textButtonColors(contentColor = Kinoko.brassHi)) { Text("Session") }
         }
     }
 }

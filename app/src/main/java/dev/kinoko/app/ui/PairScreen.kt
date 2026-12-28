@@ -72,7 +72,7 @@ import java.net.URLEncoder
 import java.util.concurrent.Executors
 
 @Composable
-fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit) {
+fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit, onCancel: (() -> Unit)? = null) {
     var scanning by rememberSaveable { mutableStateOf(false) }
     var manual by rememberSaveable { mutableStateOf(false) }
     var url by rememberSaveable { mutableStateOf("") }
@@ -91,10 +91,14 @@ fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(12.dp))
-        Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(150.dp))
-        Text("Kinoko", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Kinoko.cream)
+        Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(144.dp))
         Text(
-            "Your agents, from anywhere. On your computer run\nkinoko serve pair\nand scan the code it shows.",
+            if (onCancel != null) "Add a PC" else "Kinoko",
+            style = MaterialTheme.typography.headlineLarge,
+            color = Kinoko.text,
+        )
+        Text(
+            "Your terminals & agents, from anywhere. On your computer run\nkinoko serve pair\nand scan the code it shows.",
             style = MaterialTheme.typography.bodyMedium,
             color = Kinoko.muted,
             textAlign = TextAlign.Center,
@@ -106,22 +110,25 @@ fun PairScreen(busy: Boolean, error: String?, onLink: (String) -> Unit) {
                 else camera.launch(Manifest.permission.CAMERA)
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Kinoko.softRed),
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Kinoko.brass, contentColor = Kinoko.night),
         ) {
             Icon(Icons.Outlined.QrCodeScanner, null)
-            Text("  Scan the code", fontSize = 16.sp)
+            Text("  Scan pairing QR", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
         }
         OutlinedButton(
             onClick = { clipboard.getText()?.text?.let(onLink) },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, Kinoko.line),
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Kinoko.line2),
         ) {
-            Icon(Icons.Outlined.ContentPaste, null, tint = Kinoko.cream)
-            Text("  Paste a pairing link", color = Kinoko.cream)
+            Icon(Icons.Outlined.ContentPaste, null, tint = Kinoko.brassHi)
+            Text("  Paste pairing link", color = Kinoko.brassHi)
+        }
+        if (onCancel != null) {
+            TextButton(onClick = onCancel) { Text("Back to sessions", color = Kinoko.muted) }
         }
         TextButton(onClick = { manual = !manual }) { Text(if (manual) "Hide" else "Enter the address and code", color = Kinoko.muted) }
         AnimatedVisibility(manual) {
