@@ -18,11 +18,11 @@ blood check
 blood lint
 blood test --engine native --release
 
-echo "==> Building android-arm64 cdylib (libkinoko_blood.so)..."
-blood build kinoko_mobile --target android-arm64 --emit cdylib --emit-header "$GEN_OUT/kinoko_blood.h" -o "$ARM_OUT/libkinoko_blood.so"
+echo "==> Building android-arm64 cdylib (libkinoko_blood.so, release opt-z)..."
+blood build kinoko_mobile --release --opt z --lto thin --target android-arm64 --emit cdylib --emit-header "$GEN_OUT/kinoko_blood.h" -o "$ARM_OUT/libkinoko_blood.so"
 
 echo "==> Building Android JNI shim (libkinoko_jni.so)..."
-"$NDK_CLANG" -O2 -shared -fPIC \
+"$NDK_CLANG" -Os -shared -fPIC -Wl,--gc-sections -s \
     -I"$GEN_OUT" \
     "$ROOT/jni/kinoko_jni.c" \
     -L"$ARM_OUT" -lkinoko_blood \

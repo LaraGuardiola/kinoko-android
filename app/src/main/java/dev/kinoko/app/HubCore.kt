@@ -54,6 +54,7 @@ data class UiState(
     val agents: List<AgentInfo> = emptyList(),
     val profile: String? = null,
     val projects: List<Project> = emptyList(),
+    val attachedHarnesses: List<String> = emptyList(),
     val projectsLoading: Boolean = false,
     val folders: Incoming.Folders? = null,
     /** Open agent globalKey (`hostId::agentId`). */
@@ -87,6 +88,7 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     private val clients = LinkedHashMap<String, HubClient>()
     private val clientJobs = LinkedHashMap<String, List<Job>>()
     private val agentsByHost = LinkedHashMap<String, List<AgentInfo>>()
+    private val attachedHarnessesByHost = LinkedHashMap<String, List<String>>()
     private val inflightImages = HashSet<String>()
 
     private val _connection = MutableStateFlow<Connection>(Connection.Offline)
@@ -163,9 +165,13 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         clientJobs.remove(hostId)?.forEach { it.cancel() }
         clients.remove(hostId)?.disconnect()
         agentsByHost.remove(hostId)
-        _state.update { it.copy(connections = it.connections - hostId) }
+        attachedHarnessesByHost.remove(hostId)
+        _state.update { it.copy(connections = it.connections - hostId, attachedHarnesses = currentAttachedHarnesses()) }
         recomputeConnection()
     }
+
+    private fun currentAttachedHarnesses(hostId: String? = activeHostId()): List<String> =
+        (hostId?.let { attachedHarnessesByHost[it] } ?: attachedHarnessesByHost.values.firstOrNull()).orEmpty()
 
     private fun mergeAllAgents(): List<AgentInfo> =
         agentsByHost.values.flatten().distinctBy { it.globalKey }.sortedByDescending { it.activity }
@@ -192,7 +198,14 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                     }
                 }
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
-                _state.update { it.copy(agents = mergeAllAgents(), profile = msg.profile ?: it.profile) }
+                attachedHarnessesByHost[hostId] = msg.attachedHarnesses
+                _state.update {
+                    it.copy(
+                        agents = mergeAllAgents(),
+                        profile = msg.profile ?: it.profile,
+                        attachedHarnesses = currentAttachedHarnesses(),
+                    )
+                }
             }
             is Incoming.Profile -> _state.update { it.copy(profile = msg.name) }
             is Incoming.Agents -> {
@@ -204,7 +217,16 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 answered(prev, merged).forEach(notifier::answered)
                 _state.update { it.copy(agents = merged) }
             }
-            is Incoming.Projects -> _state.update { it.copy(projects = msg.projects, projectsLoading = false) }
+            is Incoming.Projects -> {
+                attachedHarnessesByHost[hostId] = msg.harnesses
+                _state.update {
+                    it.copy(
+                        projects = msg.projects,
+                        attachedHarnesses = currentAttachedHarnesses(hostId),
+                        projectsLoading = false,
+                    )
+                }
+            }
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
             is Incoming.History -> {
                 val gk = hostKey(hostId, msg.agent)
@@ -225,6 +247,10 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             is Incoming.Ok -> msg.agent?.let { started ->
                 val gk = hostKey(hostId, started.id)
                 _state.update { it.copy(open = gk, transcripts = it.transcripts + (gk to Transcript())) }
+                if (started.discovered) {
+                    attach(gk)
+                    loadCommands()
+                }
             }
             is Incoming.Commands -> {
                 val gk = hostKey(hostId, msg.agent)
@@ -266,7 +292,7 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
     fun cancelAddHost() = _state.update { it.copy(addingHost = false, pairingError = null) }
 
     fun selectHost(hostId: String?) {
-        _state.update { it.copy(selectedHostId = hostId) }
+        _state.update { it.copy(selectedHostId = hostId, attachedHarnesses = currentAttachedHarnesses(hostId ?: it.hosts.firstOrNull()?.id)) }
         recomputeConnection()
     }
 
@@ -361,9 +387,10 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
 
     fun findFolders(path: String, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "folders") { put("path", path) }
 
-    fun start(cwd: String, session: String? = null, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "start") {
+    fun start(cwd: String, session: String? = null, harness: String? = null, hostId: String? = null) = sendTo(hostId ?: activeHostId(), "start") {
         put("cwd", cwd)
         if (session != null) put("session", session)
+        if (!harness.isNullOrBlank() && harness != "kinoko") put("harness", harness)
     }
 
     fun open(agentGlobalKey: String) {

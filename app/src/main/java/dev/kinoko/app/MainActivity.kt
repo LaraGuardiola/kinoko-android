@@ -158,13 +158,14 @@ fun App(vm: HubCore) {
                         agents = state.agents,
                         profile = state.profile,
                         projects = state.projects,
+                        attachedHarnesses = state.attachedHarnesses,
                         projectsLoading = state.projectsLoading,
                         folders = state.folders,
                         onFolders = { vm.findFolders(it) },
                         onOpen = vm::open,
                         onStop = vm::stop,
                         onLoadProjects = { vm.loadProjects() },
-                        onStart = { cwd, session -> vm.start(cwd, session) },
+                        onStart = { cwd, session, harness -> vm.start(cwd, session, harness) },
                         onForget = { vm.forget() },
                     )
                     Screen.CHAT -> {
