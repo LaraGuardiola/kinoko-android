@@ -117,16 +117,17 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                     client.update(moved)
                     _state.update { it.copy(hub = moved) }
                 }
-                _state.update { it.copy(agents = msg.agents, profile = msg.profile) }
+                _state.update { it.copy(agents = msg.agents.distinctBy { a -> a.id }, profile = msg.profile) }
             }
             is Incoming.Profile -> _state.update { it.copy(profile = msg.name) }
             is Incoming.Agents -> {
+                val unique = msg.agents.distinctBy { it.id }
                 // A run that ended while nobody was looking at the app: said in a notification.
-                if (!foreground()) ended(_state.value.agents, msg.agents).forEach(notifier::finished)
+                if (!foreground()) ended(_state.value.agents, unique).forEach(notifier::finished)
                 // A call waiting for an answer: asked in a notification; answered anywhere, it goes.
-                if (!foreground()) asking(_state.value.agents, msg.agents).forEach(notifier::approval)
-                answered(_state.value.agents, msg.agents).forEach(notifier::answered)
-                _state.update { it.copy(agents = msg.agents) }
+                if (!foreground()) asking(_state.value.agents, unique).forEach(notifier::approval)
+                answered(_state.value.agents, unique).forEach(notifier::answered)
+                _state.update { it.copy(agents = unique) }
             }
             is Incoming.Projects -> _state.update { it.copy(projects = msg.projects, projectsLoading = false) }
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
