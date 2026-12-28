@@ -131,6 +131,7 @@ private fun exchange(base: String, client: OkHttpClient, link: PairingLink, devi
  * (1 s, 2 s, 4 s… up to 15 s), until the app says stop or the computer forgets this device.
  */
 class HubClient(private val scope: CoroutineScope) {
+    private val lock = Any()
     private val _connection = MutableStateFlow<Connection>(Connection.Offline)
     val connection: StateFlow<Connection> = _connection
     private val _incoming = MutableSharedFlow<Incoming>(extraBufferCapacity = 4096)
@@ -148,54 +149,64 @@ class HubClient(private val scope: CoroutineScope) {
     private var attempt = 0
     private var seq = 0
 
-    fun connect(target: Hub) {
+    fun connect(target: Hub) = synchronized(lock) {
         hub = target
         attempt = 0
         viaLan = true
-        open()
+        retry?.cancel()
+        retry = null
+        openLocked()
     }
 
     /** The computer's addresses changed (its LAN IP): used from the next connection on. */
-    fun update(target: Hub) {
+    fun update(target: Hub) = synchronized(lock) {
         if (hub != null) hub = target
     }
 
     /** Try now (the app came back to the foreground, the network returned). */
-    fun nudge() {
+    fun nudge() = synchronized(lock) {
         if (_connection.value is Connection.Online || hub == null || _connection.value is Connection.Unpaired) return
+        // Do not tear down an in-flight connection attempt; only wake a sleeping retry timer.
+        if (socket != null) return
         retry?.cancel()
-        open()
+        retry = null
+        openLocked()
     }
 
-    fun disconnect() {
+    fun disconnect() = synchronized(lock) {
         hub = null
         route = null
         retry?.cancel()
+        retry = null
         socket?.close(1000, "bye")
         socket = null
         _connection.value = Connection.Offline
     }
 
     /** Sends a message; its id, or null when offline. */
-    fun send(message: JSONObject): String? {
+    fun send(message: JSONObject): String? = synchronized(lock) {
         val id = message.optString("id").ifBlank { "m${++seq}" }
         message.put("id", id)
-        return if (socket?.send(message.toString()) == true) id else null
+        if (socket?.send(message.toString()) == true) id else null
     }
 
-    private fun open() {
+    private fun openLocked() {
         val target = hub ?: return
         socket?.cancel()
+        socket = null
         _connection.value = Connection.Connecting(attempt)
         val lan = target.lan?.takeIf { viaLan }
         val request = Request.Builder().url(lan?.ws ?: target.ws).header("Authorization", "Bearer ${target.token}").build()
         val client = if (lan != null) pinnedClient(http, lan) else http
         socket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
+            override fun onOpen(webSocket: WebSocket, response: Response) = synchronized(lock) {
+                if (webSocket !== socket) return
                 attempt = 0
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                val active = synchronized(lock) { webSocket === socket }
+                if (!active) return
                 val msg = Incoming.parse(text) ?: return
                 if (msg is Incoming.Hello) {
                     route = Route(lan?.url ?: target.url, target.token, client)
@@ -204,8 +215,9 @@ class HubClient(private val scope: CoroutineScope) {
                 _incoming.tryEmit(msg)
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket != socket) return
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = synchronized(lock) {
+                if (webSocket !== socket) return
+                socket = null
                 if (response?.code == 401) {
                     _connection.value = Connection.Unpaired
                     return
@@ -213,19 +225,21 @@ class HubClient(private val scope: CoroutineScope) {
                 // Not home (or the computer is off it): straight on to the main address.
                 if (lan != null) {
                     viaLan = false
-                    open()
+                    openLocked()
                     return
                 }
-                later()
+                laterLocked()
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (webSocket == socket && hub != null) later()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = synchronized(lock) {
+                if (webSocket !== socket) return
+                socket = null
+                if (hub != null) laterLocked()
             }
         })
     }
 
-    private fun later() {
+    private fun laterLocked() {
         route = null
         if (hub == null) return
         viaLan = true
@@ -234,7 +248,10 @@ class HubClient(private val scope: CoroutineScope) {
         retry?.cancel()
         retry = scope.launch {
             delay(minOf(15_000L, 1_000L shl minOf(attempt - 1, 4)))
-            open()
+            synchronized(lock) {
+                retry = null
+                if (hub != null && socket == null) openLocked()
+            }
         }
     }
 }
