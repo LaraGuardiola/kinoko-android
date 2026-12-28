@@ -512,20 +512,22 @@ private fun Composer(
             )
             Spacer(Modifier.width(8.dp))
             if (running) {
-                Box(
-                    Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(Kinoko.coral)
-                        .clickable(onClick = onAbort),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Box(Modifier.height(56.dp), contentAlignment = Alignment.Center) {
                     Box(
                         Modifier
-                            .size(16.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Kinoko.onAccent),
-                    )
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Kinoko.coral)
+                            .clickable(onClick = onAbort),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Kinoko.onAccent),
+                        )
+                    }
                 }
                 if (ready) {
                     Spacer(Modifier.width(6.dp))
@@ -548,15 +550,17 @@ private fun Composer(
                     }
                 }
             } else {
-                Box(
-                    Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .then(if (ready) Modifier.background(Kinoko.primaryBrush) else Modifier.background(Kinoko.panel))
-                        .clickable(enabled = ready, onClick = onSend),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, "send", tint = if (ready) Kinoko.onAccent else Kinoko.faint)
+                Box(Modifier.height(56.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .then(if (ready) Modifier.background(Kinoko.primaryBrush) else Modifier.background(Kinoko.panel))
+                            .clickable(enabled = ready, onClick = onSend),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Send, "send", tint = if (ready) Kinoko.onAccent else Kinoko.faint)
+                    }
                 }
             }
         }
