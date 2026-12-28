@@ -199,6 +199,12 @@ fun ChatScreen(
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "menu", tint = Kinoko.text2) }
                             DropdownMenu(menu, { menu = false }, containerColor = Kinoko.panel) {
+                                if (agent?.kind == "tmux") {
+                                    DropdownMenuItem(
+                                        text = { Text("Send Ctrl+C", color = Kinoko.coral) },
+                                        onClick = { menu = false; onAbort() },
+                                    )
+                                }
                                 if (agent?.terminal == true) DropdownMenuItem(text = { Text("Runs in a terminal: stop it there", color = Kinoko.muted) }, onClick = { menu = false }, enabled = false)
                                 else DropdownMenuItem(text = { Text("Stop this agent", color = Kinoko.coral) }, onClick = { menu = false; onStop() })
                             }
@@ -318,10 +324,11 @@ fun ChatScreen(
             } else {
                 Composer(
                     attach = {
-                        AttachButton(attachments.sumOf { it.size }, onPicked = { refused = null; attachments.add(it) }, onRefused = { refused = it })
+                        if (agent?.kind != "tmux") {
+                            AttachButton(attachments.sumOf { it.size }, onPicked = { refused = null; attachments.add(it) }, onRefused = { refused = it })
+                        }
                     },
                     placeholder = if (agent?.kind == "tmux") "Send to ${agent.harness ?: "terminal"}…" else null,
-                    showCtrlC = agent?.kind == "tmux",
                     ready = draft.isNotBlank() || attachments.isNotEmpty(),
                     draft = draft,
                     onDraft = { draft = it },
@@ -454,7 +461,6 @@ private fun Status(status: String?, queued: List<String>) {
 private fun Composer(
     attach: @Composable () -> Unit,
     placeholder: String? = null,
-    showCtrlC: Boolean = false,
     ready: Boolean,
     draft: String,
     onDraft: (String) -> Unit,
@@ -469,24 +475,7 @@ private fun Composer(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            if (showCtrlC) {
-                Text(
-                    "^C",
-                    fontFamily = StudioMono,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Kinoko.coral,
-                    modifier = Modifier
-                        .padding(end = 6.dp, bottom = 10.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Kinoko.coralWash)
-                        .border(1.dp, Kinoko.coralLine, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onAbort)
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                )
-            } else {
-                Box(Modifier.padding(bottom = 4.dp)) { attach() }
-            }
+            Box(Modifier.padding(bottom = 4.dp)) { attach() }
             TextField(
                 draft,
                 onDraft,
