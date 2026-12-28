@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -144,12 +145,12 @@ fun ChatScreen(
     val tailBucket = remember(t.items) {
         val last = t.items.lastOrNull()
         when (last) {
-            is AssistantItem -> (last.text.length + last.thinking.length) / 120
-            is ToolItem -> (last.output?.length ?: 0) / 256
+            is AssistantItem -> (last.text.length + last.thinking.length) / 24
+            is ToolItem -> (last.output?.length ?: 0) / 128
             else -> 0
         }
     }
-    LaunchedEffect(t.items.size, tailBucket, follow) {
+    LaunchedEffect(t.items.size, tailBucket, t.running, follow) {
         if (follow && t.items.isNotEmpty()) list.scrollToItem(t.items.size)
     }
 
@@ -228,14 +229,14 @@ fun ChatScreen(
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
-                    contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 4.dp),
+                    contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(t.items, key = { it.key }, contentType = { it::class }) { item ->
                         ChatItem(item, agentKey, toolImages, onRequestToolImage)
                     }
-                    item(key = "end") { Spacer(Modifier.fillMaxWidth()) }
+                    item(key = "end") { Spacer(Modifier.fillMaxWidth().height(12.dp)) }
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     !follow && list.canScrollForward,

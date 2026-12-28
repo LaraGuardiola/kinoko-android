@@ -405,11 +405,14 @@ private fun HostChip(
         )
         .clickable(onClick = onClick)
         .padding(horizontal = 11.dp, vertical = 5.dp)
+    val textColor = when (connection) {
+        is Connection.Online -> if (selected) Kinoko.text else Kinoko.mint
+        is Connection.Connecting -> Kinoko.honey
+        Connection.Offline, Connection.Unpaired -> Kinoko.coral
+        null -> if (selected) Kinoko.text else Kinoko.text2
+    }
     Row(base, verticalAlignment = Alignment.CenterVertically) {
-        if (connection != null) {
-            ConnectionDot(connection)
-            Spacer(Modifier.width(5.dp))
-        } else {
+        if (connection == null) {
             Icon(Icons.Outlined.Computer, null, tint = if (selected) Kinoko.coral else Kinoko.muted, modifier = Modifier.size(13.dp))
             Spacer(Modifier.width(5.dp))
         }
@@ -418,7 +421,7 @@ private fun HostChip(
             fontFamily = StudioMono,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) Kinoko.text else Kinoko.text2,
+            color = textColor,
         )
     }
 }
