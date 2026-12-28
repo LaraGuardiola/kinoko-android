@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -186,6 +187,11 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        if (agent?.discovered == true) {
+                            IconButton(onClick = { onCommand("refresh", "") }) {
+                                Icon(Icons.Outlined.Refresh, "refresh terminal", tint = Kinoko.cyan)
+                            }
+                        }
                         if (speech) IconButton(onClick = onSpeaker) {
                             if (speaker) Icon(Icons.AutoMirrored.Outlined.VolumeUp, "stop reading replies aloud", tint = Kinoko.mint)
                             else Icon(Icons.AutoMirrored.Outlined.VolumeOff, "read replies aloud", tint = Kinoko.muted)
@@ -278,34 +284,69 @@ fun ChatScreen(
             }
             refused?.let { Text(it, color = Kinoko.coral, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) }
             AttachmentChips(attachments) { attachments.remove(it) }
-            Composer(
-                attach = {
-                    AttachButton(attachments.sumOf { it.size }, onPicked = { refused = null; attachments.add(it) }, onRefused = { refused = it })
-                },
-                ready = draft.isNotBlank() || attachments.isNotEmpty(),
-                draft = draft,
-                onDraft = { draft = it },
-                running = t.running,
-                onSend = {
-                    val text = draft.trim()
-                    if (text.startsWith("/")) {
-                        onCommand(text.drop(1).substringBefore(' '), text.substringAfter(' ', ""))
-                        keyboard?.hide()
-                        draft = ""
-                    } else if ((text.isNotEmpty() || attachments.isNotEmpty()) && onSay(text, attachments.toList())) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        draft = ""
-                        attachments.clear()
-                        refused = null
-                        follow = true
-                    }
-                },
-                onLater = {
-                    val text = draft.trim()
-                    if (text.isNotEmpty() || attachments.isNotEmpty()) { onFollowUp(text, attachments.toList()); draft = ""; attachments.clear() }
-                },
-                onAbort = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onAbort() },
-            )
+            if (agent?.interactive == false) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Kinoko.night.copy(alpha = 0.92f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Observe-only · run `kinoko attach ${agent.harness ?: "cmd"}` or tmux for remote input",
+                        fontFamily = StudioMono,
+                        fontSize = 11.sp,
+                        color = Kinoko.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Refresh",
+                        fontFamily = StudioMono,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Kinoko.cyan,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Kinoko.cyanWash)
+                            .border(1.dp, Kinoko.cyanLine, RoundedCornerShape(999.dp))
+                            .clickable { onCommand("refresh", "") }
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
+            } else {
+                Composer(
+                    attach = {
+                        AttachButton(attachments.sumOf { it.size }, onPicked = { refused = null; attachments.add(it) }, onRefused = { refused = it })
+                    },
+                    placeholder = if (agent?.kind == "tmux") "Send to ${agent.harness ?: "terminal"}…" else null,
+                    showCtrlC = agent?.kind == "tmux",
+                    ready = draft.isNotBlank() || attachments.isNotEmpty(),
+                    draft = draft,
+                    onDraft = { draft = it },
+                    running = t.running,
+                    onSend = {
+                        val text = draft.trim()
+                        if (text.startsWith("/")) {
+                            onCommand(text.drop(1).substringBefore(' '), text.substringAfter(' ', ""))
+                            keyboard?.hide()
+                            draft = ""
+                        } else if ((text.isNotEmpty() || attachments.isNotEmpty()) && onSay(text, attachments.toList())) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            draft = ""
+                            attachments.clear()
+                            refused = null
+                            follow = true
+                        }
+                    },
+                    onLater = {
+                        val text = draft.trim()
+                        if (text.isNotEmpty() || attachments.isNotEmpty()) { onFollowUp(text, attachments.toList()); draft = ""; attachments.clear() }
+                    },
+                    onAbort = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onAbort() },
+                )
+            }
         }
     }
 }
@@ -412,6 +453,8 @@ private fun Status(status: String?, queued: List<String>) {
 @Composable
 private fun Composer(
     attach: @Composable () -> Unit,
+    placeholder: String? = null,
+    showCtrlC: Boolean = false,
     ready: Boolean,
     draft: String,
     onDraft: (String) -> Unit,
@@ -426,11 +469,28 @@ private fun Composer(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            Box(Modifier.padding(bottom = 4.dp)) { attach() }
+            if (showCtrlC) {
+                Text(
+                    "^C",
+                    fontFamily = StudioMono,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Kinoko.coral,
+                    modifier = Modifier
+                        .padding(end = 6.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Kinoko.coralWash)
+                        .border(1.dp, Kinoko.coralLine, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onAbort)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                )
+            } else {
+                Box(Modifier.padding(bottom = 4.dp)) { attach() }
+            }
             TextField(
                 draft,
                 onDraft,
-                placeholder = { Text(if (running) "Steer it…" else "Ask Kinoko…", color = Kinoko.faint) },
+                placeholder = { Text(placeholder ?: if (running) "Steer it…" else "Ask Kinoko…", color = Kinoko.faint) },
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 50.dp, max = 180.dp)

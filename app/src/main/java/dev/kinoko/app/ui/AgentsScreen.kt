@@ -166,8 +166,18 @@ fun AgentsScreen(
 ) {
     var sheet by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val visibleAgents = remember(agents, selectedHostId) {
+    var selectedHarness by remember { mutableStateOf<String?>(null) }
+    val hostAgents = remember(agents, selectedHostId) {
         if (selectedHostId == null) agents else agents.filter { it.hostId == selectedHostId }
+    }
+    val harnesses = remember(hostAgents) {
+        hostAgents.mapNotNull { it.harness?.lowercase()?.takeIf { h -> h.isNotBlank() } }.distinct()
+    }
+    LaunchedEffect(harnesses) {
+        if (selectedHarness != null && selectedHarness !in harnesses) selectedHarness = null
+    }
+    val visibleAgents = remember(hostAgents, selectedHarness) {
+        if (selectedHarness == null) hostAgents else hostAgents.filter { it.harness?.equals(selectedHarness, ignoreCase = true) == true }
     }
     val multiHost = hosts.size > 1
 
@@ -233,6 +243,9 @@ fun AgentsScreen(
                 )
                 if (hosts.isNotEmpty()) {
                     HostStrip(hosts, connections, selectedHostId, onSelectHost, onAddHost)
+                }
+                if (harnesses.size > 1) {
+                    HarnessStrip(harnesses, selectedHarness) { selectedHarness = it }
                 }
                 HorizontalDivider(color = Kinoko.line, thickness = 1.dp)
             }
@@ -409,6 +422,65 @@ private fun HostChip(
     }
 }
 
+private fun harnessColors(harness: String): Triple<Color, Color, Color> = when (harness.lowercase()) {
+    "opencode" -> Triple(Kinoko.mint, Kinoko.mintWash, Kinoko.mintLine)
+    "claude" -> Triple(Kinoko.coral, Kinoko.coralWash, Kinoko.coralLine)
+    "codex" -> Triple(Kinoko.lavender, Kinoko.lavenderWash, Kinoko.lavenderLine)
+    "gemini" -> Triple(Kinoko.honey, Kinoko.honeyWash, Kinoko.honeyLine)
+    "copilot", "crush", "pi", "aider" -> Triple(Kinoko.peach, Kinoko.peachWash, Kinoko.peachLine)
+    "bash", "zsh", "fish", "sh", "tmux" -> Triple(Kinoko.honey, Kinoko.honeyWash, Kinoko.honeyLine)
+    else -> Triple(Kinoko.cyan, Kinoko.cyanWash, Kinoko.cyanLine)
+}
+
+@Composable
+private fun HarnessStrip(
+    harnesses: List<String>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val allShape = RoundedCornerShape(999.dp)
+        Text(
+            "all",
+            fontFamily = StudioMono,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected == null) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected == null) Kinoko.text else Kinoko.muted,
+            modifier = Modifier
+                .clip(allShape)
+                .background(if (selected == null) Kinoko.soft else Color.Transparent)
+                .border(0.75.dp, if (selected == null) Kinoko.line2 else Kinoko.line, allShape)
+                .clickable { onSelect(null) }
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+        for (h in harnesses) {
+            val isSel = selected == h
+            val (fg, bg, line) = harnessColors(h)
+            val shape = RoundedCornerShape(999.dp)
+            Text(
+                h,
+                fontFamily = StudioMono,
+                fontSize = 10.5.sp,
+                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSel) fg else fg.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .clip(shape)
+                    .background(if (isSel) bg else Color.Transparent)
+                    .border(if (isSel) 1.dp else 0.75.dp, if (isSel) line else Kinoko.line, shape)
+                    .clickable { onSelect(if (isSel) null else h) }
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
     val active = agent.state == AgentState.RUNNING
@@ -491,16 +563,30 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                 ) {
                     val harnessLabel = agent.harness ?: if (agent.terminal) "terminal" else null
                     if (!harnessLabel.isNullOrBlank()) {
+                        val (hFg, hBg, hLine) = harnessColors(harnessLabel)
                         Text(
                             harnessLabel,
                             fontFamily = StudioMono,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Kinoko.cyan,
+                            color = hFg,
                             modifier = Modifier
-                                .background(Kinoko.cyanWash, RoundedCornerShape(999.dp))
-                                .border(0.75.dp, Kinoko.cyanLine, RoundedCornerShape(999.dp))
+                                .background(hBg, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, hLine, RoundedCornerShape(999.dp))
                                 .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (!agent.interactive) {
+                        Text(
+                            "OBS",
+                            fontFamily = StudioMono,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Kinoko.faint,
+                            modifier = Modifier
+                                .background(Kinoko.soft, RoundedCornerShape(999.dp))
+                                .border(0.75.dp, Kinoko.line, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
                         )
                     }
                     val statusLabel = when (agent.state) {
@@ -515,8 +601,9 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                         AgentState.STARTING -> Kinoko.honey
                         AgentState.EXITED -> Kinoko.faint
                     }
+                    val modelText = agent.modelName.takeUnless { it.equals(harnessLabel, ignoreCase = true) }.orEmpty()
                     Text(
-                        listOf(agent.modelName, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOf(modelText, statusLabel).filter { it.isNotBlank() }.joinToString(" · "),
                         fontFamily = StudioMono,
                         fontSize = 11.sp,
                         color = if (active) statusColor else Kinoko.muted,

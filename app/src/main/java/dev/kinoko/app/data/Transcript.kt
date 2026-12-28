@@ -74,6 +74,18 @@ data class Transcript(
     }
 
     fun apply(event: JSONObject): Transcript {
+        // Live tmux screen snapshots replace the previous snapshot in place instead of piling up.
+        if (event.optString("type") == "message_end") {
+            val msg = event.optJSONObject("message")
+            val role = msg?.optString("role")
+            val content = msg?.optString("content").orEmpty()
+            if (role == "assistant" && content.contains("```console\n")) {
+                val last = items.lastOrNull()
+                if (last is AssistantItem && last.text.contains("```console\n")) {
+                    return replaceLast(last.copy(text = content, streaming = false)).copy(bloodJson = null)
+                }
+            }
+        }
         if (BloodCore.available) {
             val stateStr = bloodJson ?: toBloodStateJson()
             val updated = BloodCore.applyEventJson(stateStr, event.toString())

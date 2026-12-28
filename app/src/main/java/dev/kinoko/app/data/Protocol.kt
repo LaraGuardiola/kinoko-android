@@ -42,15 +42,21 @@ data class AgentInfo(
     val approval: Approval? = null,
     /** Background shells running in it; null when none. */
     val jobs: Int? = null,
-    /** Session driver kind ("kinoko" | "pty" | "harness") for future universal terminals. */
+    /** Session driver kind ("kinoko" | "tmux" | "external" | "pty"). */
     val kind: String = "kinoko",
-    /** Harness label ("kinoko", "claude", "codex", "bash", "tmux", ...). */
+    /** Harness label ("kinoko", "opencode", "claude", "codex", "gemini", "bash", "tmux", ...). */
     val harness: String? = null,
+    /** Whether remote input (`prompt`/`abort`) is supported (false for observe-only external PTYs). */
+    val interactive: Boolean = true,
+    val pid: Long? = null,
+    val tty: String? = null,
+    val pane: String? = null,
     /** Which paired PC owns this agent (populated client-side for multi-PC views). */
     val hostId: String = "",
     val hostName: String = "",
 ) {
-    val terminal: Boolean get() = origin == "terminal"
+    val terminal: Boolean get() = origin == "terminal" || origin == "discovered"
+    val discovered: Boolean get() = origin == "discovered"
 
     /** Global unique key across multiple paired PCs. */
     val globalKey: String get() = if (hostId.isBlank()) id else "$hostId::$id"
@@ -77,6 +83,10 @@ data class AgentInfo(
             jobs = o.optInt("jobs", 0).takeIf { it > 0 },
             kind = o.optString("kind", "kinoko").ifBlank { "kinoko" },
             harness = o.optStringOrNull("harness"),
+            interactive = o.optBoolean("interactive", true),
+            pid = o.optLong("pid", 0L).takeIf { it > 0L },
+            tty = o.optStringOrNull("tty"),
+            pane = o.optStringOrNull("pane"),
             hostId = hostId,
             hostName = hostName,
         )
