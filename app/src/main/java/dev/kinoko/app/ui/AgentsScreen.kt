@@ -536,16 +536,28 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                         }
                     }
                     agent.jobs?.let { n ->
-                        Text(
-                            "⚙ $n",
-                            fontFamily = StudioMono,
-                            fontSize = 11.sp,
-                            color = Kinoko.honey,
-                            fontWeight = FontWeight.Bold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
                                 .background(Kinoko.honeyWash, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
+                                .border(0.75.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Terminal,
+                                contentDescription = "background shells",
+                                tint = Kinoko.honey,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                "$n",
+                                fontFamily = StudioMono,
+                                fontSize = 11.sp,
+                                color = Kinoko.honey,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(ago(agent.activity), fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.faint)

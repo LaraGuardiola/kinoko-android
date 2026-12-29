@@ -49,8 +49,23 @@ data class Transcript(
     /** What the agent is doing right now, in a few words; null when idle. */
     val status: String? = null,
     val queued: List<String> = emptyList(),
+    /** Live or last measured decode speed in tokens per second; null when unknown. */
+    val tokPerSec: Double? = null,
+    private val firstTokenMs: Long = 0L,
+    private val streamChars: Int = 0,
     private val seq: Int = 0,
 ) {
+    private fun roundTps(v: Double): Double = kotlin.math.round(v * 10.0) / 10.0
+
+    private fun withLiveSpeed(addedChars: Int, nowMs: Long = System.currentTimeMillis()): Transcript {
+        if (addedChars <= 0) return this
+        if (firstTokenMs == 0L) return copy(firstTokenMs = nowMs, streamChars = addedChars)
+        val total = streamChars + addedChars
+        val elapsedMs = nowMs - firstTokenMs
+        if (elapsedMs < 350L || total < 8) return copy(streamChars = total)
+        val est = (total.toDouble() / 3.8) / (elapsedMs.toDouble() / 1000.0)
+        return copy(streamChars = total, tokPerSec = if (est > 0.0 && est < 2000.0) roundTps(est) else tokPerSec)
+    }
     private fun next(prefix: String): Pair<String, Transcript> = "$prefix${seq + 1}" to copy(seq = seq + 1)
 
     private fun replaceLast(item: Item): Transcript = copy(items = items.dropLast(1) + item)
@@ -92,20 +107,24 @@ data class Transcript(
             }
             base.copy(running = true, status = "starting")
         }
-        "request_start" -> copy(status = "reading the prompt")
-        "first_token" -> copy(status = "thinking")
+        "request_start" -> copy(status = "reading the prompt", firstTokenMs = 0L, streamChars = 0)
+        "first_token" -> copy(status = "thinking", firstTokenMs = System.currentTimeMillis(), streamChars = 0)
         "thinking_delta" -> {
             val delta = event.optString("delta")
             if (delta.isEmpty()) copy(status = "thinking") else {
                 val (item, t) = streaming()
-                t.replaceLast(item.copy(thinking = item.thinking + delta)).copy(status = "thinking")
+                t.replaceLast(item.copy(thinking = item.thinking + delta))
+                    .copy(status = "thinking")
+                    .withLiveSpeed(delta.length)
             }
         }
         "message_delta" -> {
             val delta = event.optString("delta")
             if (delta.isEmpty()) copy(status = "writing") else {
                 val (item, t) = streaming()
-                t.replaceLast(item.copy(text = item.text + delta)).copy(status = "writing")
+                t.replaceLast(item.copy(text = item.text + delta))
+                    .copy(status = "writing")
+                    .withLiveSpeed(delta.length)
             }
         }
         "message_end" -> {
@@ -135,7 +154,8 @@ data class Transcript(
                         n.copy(items = items + AssistantItem(key, m.content, m.thinking ?: "", streaming = false))
                     } else this
                     for (call in m.toolCalls) t = t.withTool(call.id, call.name, call.args) { it }
-                    t
+                    val exactTps = m.tokPerSec?.let(::roundTps)
+                    t.copy(tokPerSec = exactTps ?: t.tokPerSec, firstTokenMs = 0L, streamChars = 0)
                 }
             }
         }
@@ -195,7 +215,7 @@ data class Transcript(
         "compacted" -> notice("the history was summarised to save room", NoticeItem.Tone.INFO)
         "retry" -> notice("retrying (${event.optInt("attempt")}/${event.optInt("of")}): ${event.optString("error")}", NoticeItem.Tone.WARN)
         "run_end" -> {
-            val done = finish().copy(running = false, status = null, queued = emptyList())
+            val done = finish().copy(running = false, status = null, queued = emptyList(), firstTokenMs = 0L, streamChars = 0)
             when (event.optString("reason")) {
                 "aborted" -> done.notice("stopped", NoticeItem.Tone.WARN)
                 "error" -> done.notice(event.optString("detail").ifBlank { "the run failed" }, NoticeItem.Tone.ERROR)
@@ -222,7 +242,7 @@ data class Transcript(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is Transcript) return false
-        return items == other.items && running == other.running && status == other.status && queued == other.queued
+        return items == other.items && running == other.running && status == other.status && queued == other.queued && tokPerSec == other.tokPerSec
     }
 
     override fun hashCode(): Int {
@@ -230,6 +250,7 @@ data class Transcript(
         r = 31 * r + running.hashCode()
         r = 31 * r + (status?.hashCode() ?: 0)
         r = 31 * r + queued.hashCode()
+        r = 31 * r + (tokPerSec?.hashCode() ?: 0)
         return r
     }
 
@@ -292,6 +313,12 @@ data class Transcript(
 
         /** The conversation as the history gives it, then the run in progress replayed. */
         fun of(messages: List<Message>, live: List<JSONObject>, running: Boolean): Transcript {
+            val liveTps = live.lastOrNull {
+                it.optString("type") == "message_end" &&
+                    (it.optJSONObject("message")?.optJSONObject("usage")?.optDouble("tokPerSec", Double.NaN)?.let { v -> !v.isNaN() && v > 0.0 } == true)
+            }?.optJSONObject("message")?.optJSONObject("usage")?.optDouble("tokPerSec", Double.NaN)
+            val histTps = liveTps ?: messages.lastOrNull { it.role == "assistant" && it.tokPerSec != null }?.tokPerSec
+            val roundedHistTps = histTps?.takeIf { !it.isNaN() && it > 0.0 }?.let { kotlin.math.round(it * 10.0) / 10.0 }
             if (BloodCore.available) {
                 val payload = JSONObject().apply {
                     put("messages", JSONArray().apply { messages.forEach { put(it.toJson()) } })
@@ -301,7 +328,7 @@ data class Transcript(
                 val raw = BloodCore.buildTranscriptJson(payload)
                 if (raw != null) {
                     val parsed = runCatching { fromBloodJson(raw) }.getOrNull()
-                    if (parsed != null) return parsed
+                    if (parsed != null) return parsed.copy(tokPerSec = roundedHistTps ?: parsed.tokPerSec)
                 }
             }
             var t = Transcript()
@@ -319,6 +346,7 @@ data class Transcript(
                         }
                         for (call in m.toolCalls) n = n.withTool(call.id, call.name, call.args) { it }
                         if (m.stop == "aborted") n = n.notice("stopped", NoticeItem.Tone.WARN)
+                        if (m.tokPerSec != null && m.tokPerSec > 0.0) n = n.copy(tokPerSec = kotlin.math.round(m.tokPerSec * 10.0) / 10.0)
                         n
                     }
                     "tool" -> {
@@ -330,7 +358,7 @@ data class Transcript(
                     else -> t
                 }
             }
-            t = t.copy(running = running, status = if (running) "working" else null)
+            t = t.copy(running = running, status = if (running) "working" else null, tokPerSec = roundedHistTps ?: t.tokPerSec)
             for (event in live) t = t.apply(event)
             return t.copy(items = ensureUniqueKeys(t.items))
         }

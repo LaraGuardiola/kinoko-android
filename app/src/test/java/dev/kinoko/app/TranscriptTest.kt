@@ -166,4 +166,21 @@ class TranscriptTest {
         assertEquals("fn main() {}\n", w.code)
         assertFalse(w.running)
     }
+
+    @Test
+    fun tokPerSecFromHistoryAndMessageEnd() {
+        val hist = Transcript.of(
+            listOf(
+                Message.from(e("""{"id":"1","role":"assistant","content":"hi","usage":{"tokPerSec":63.74}}""")),
+            ),
+            emptyList(),
+            running = false,
+        )
+        assertEquals(63.7, hist.tokPerSec!!, 0.01)
+
+        val updated = hist.apply(
+            e("""{"type":"message_end","message":{"id":"2","role":"assistant","content":"done","usage":{"tokPerSec":71.26}}}"""),
+        )
+        assertEquals(71.3, updated.tokPerSec!!, 0.01)
+    }
 }

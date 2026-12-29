@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import dev.kinoko.app.Attachment
 import dev.kinoko.app.data.AgentInfo
 import dev.kinoko.app.data.AssistantItem
@@ -240,7 +242,7 @@ fun ChatScreen(
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
-                    contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 8.dp),
+                    contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -248,6 +250,33 @@ fun ChatScreen(
                         ChatItem(item, agentKey, toolImages, onRequestToolImage)
                     }
                 }
+                // Subtle top & bottom translucent fades matching the thinking block scrim
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Kinoko.night,
+                                0.55f to Kinoko.night.copy(alpha = 0.55f),
+                                1f to Color.Transparent,
+                            ),
+                        ),
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.45f to Kinoko.night.copy(alpha = 0.55f),
+                                1f to Kinoko.night,
+                            ),
+                        ),
+                )
                 androidx.compose.animation.AnimatedVisibility(
                     !follow && list.canScrollForward,
                     Modifier.align(Alignment.BottomEnd).padding(end = 15.dp, bottom = 10.dp),
@@ -275,22 +304,53 @@ fun ChatScreen(
                 }
             }
             val shells = agent?.jobs
-            AnimatedVisibility(t.running || shells != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.Top) {
+            val tps = t.tokPerSec?.takeIf { it > 0.0 }
+            AnimatedVisibility(t.running || shells != null || tps != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Box(Modifier.weight(1f)) { if (t.running) Status(t.status, t.queued) }
                     if (shells != null) {
-                        Text(
-                            "⚙ $shells ${if (shells == 1) "shell" else "shells"}",
-                            fontFamily = StudioMono,
-                            fontSize = 11.5.sp,
-                            color = Kinoko.honey,
-                            fontWeight = FontWeight.Bold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(Kinoko.honeyWash)
                                 .border(1.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
                                 .clickable { keyboard?.hide(); onCommand("jobs", "") }
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                                .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Terminal,
+                                contentDescription = "background shells",
+                                tint = Kinoko.honey,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                "$shells",
+                                fontFamily = StudioMono,
+                                fontSize = 11.sp,
+                                color = Kinoko.honey,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    if (tps != null) {
+                        Text(
+                            String.format(Locale.US, "%.1f tkn/s", tps),
+                            fontFamily = StudioMono,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Kinoko.honey,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -511,11 +571,19 @@ private fun Thinking(text: String, live: Boolean) {
 private fun Status(status: String?, queued: List<String>) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = Kinoko.mint)
-            Text("  ${status ?: "working"}…", fontFamily = StudioMono, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Kinoko.mint)
+            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.8.dp, color = Kinoko.mint)
+            Text(
+                "  ${status ?: "working"}…",
+                fontFamily = StudioMono,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Kinoko.mint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         for (q in queued) {
-            Text("queued: $q", fontFamily = StudioMono, fontSize = 11.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("queued: $q", fontFamily = StudioMono, fontSize = 10.5.sp, color = Kinoko.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
