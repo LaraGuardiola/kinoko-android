@@ -242,41 +242,32 @@ fun ChatScreen(
             Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = list,
-                    contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 14.dp),
+                    contentPadding = PaddingValues(14.dp, 18.dp, 14.dp, 18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val h = size.height
+                            if (h > 1f) {
+                                val fade = (24.dp.toPx() / h).coerceIn(0.01f, 0.12f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        fade to Color.Black,
+                                        1f - fade to Color.Black,
+                                        1f to Color.Transparent,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        },
                 ) {
                     items(t.items, key = { it.key }, contentType = { it::class }) { item ->
                         ChatItem(item, agentKey, toolImages, onRequestToolImage)
                     }
                 }
-                // Subtle top & bottom translucent fades matching the thinking block scrim
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(18.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Kinoko.night,
-                                0.55f to Kinoko.night.copy(alpha = 0.55f),
-                                1f to Color.Transparent,
-                            ),
-                        ),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(18.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.45f to Kinoko.night.copy(alpha = 0.55f),
-                                1f to Kinoko.night,
-                            ),
-                        ),
-                )
                 androidx.compose.animation.AnimatedVisibility(
                     !follow && list.canScrollForward,
                     Modifier.align(Alignment.BottomEnd).padding(end = 15.dp, bottom = 10.dp),
