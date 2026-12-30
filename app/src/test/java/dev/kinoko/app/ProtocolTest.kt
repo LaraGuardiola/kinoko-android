@@ -211,5 +211,12 @@ class ProtocolTest {
             org.json.JSONObject("""{"id":"1","origin":"terminal","kind":"kinoko","harness":"kinoko","state":"idle","ended":"done"}"""),
         )
         assertEquals(AgentState.IDLE, reconcileAgentState(nativeEnded, transcriptRunning = true).state)
+
+        val appTmux = dev.kinoko.app.data.AgentInfo.from(
+            org.json.JSONObject("""{"id":"tmux:%0","origin":"app","kind":"tmux","harness":"opencode","state":"idle"}"""),
+        )
+        assertEquals(false, appTmux.terminal)
+        assertTrue(appTmux.discovered)
+        assertEquals(AgentState.IDLE, reconcileAgentState(appTmux, transcriptRunning = true).state)
     }
 }

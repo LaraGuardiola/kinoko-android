@@ -621,8 +621,8 @@ private fun Composer(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 50.dp, max = 180.dp)
-                    .border(1.dp, Kinoko.line2, RoundedCornerShape(24.dp)),
-                shape = RoundedCornerShape(24.dp),
+                    .border(1.dp, Kinoko.line2, RoundedCornerShape(16.dp)),
+                shape = RoundedCornerShape(16.dp),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Kinoko.inputBg,
                     unfocusedContainerColor = Kinoko.inputBg,

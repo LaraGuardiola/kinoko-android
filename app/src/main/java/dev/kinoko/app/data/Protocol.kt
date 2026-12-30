@@ -56,7 +56,7 @@ data class AgentInfo(
     val hostName: String = "",
 ) {
     val terminal: Boolean get() = origin == "terminal" || origin == "discovered"
-    val discovered: Boolean get() = origin == "discovered"
+    val discovered: Boolean get() = origin == "discovered" || kind != "kinoko"
 
     /** Global unique key across multiple paired PCs. */
     val globalKey: String get() = if (hostId.isBlank()) id else "$hostId::$id"
