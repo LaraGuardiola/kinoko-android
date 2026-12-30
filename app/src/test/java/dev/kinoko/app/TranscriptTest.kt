@@ -54,7 +54,7 @@ class TranscriptTest {
         val running = t.items.filterIsInstance<ToolItem>().single()
         assertEquals("bun test", running.summary)
         assertTrue(running.running)
-        assertEquals("running bash", t.status)
+        assertEquals("running bash · bun test", t.status)
         val after = run(t, """{"type":"tool_output","call":{"id":"c1","name":"bash","args":{}},"output":"ERROR: 2 failed"}""", """{"type":"tool_end","call":{"id":"c1","name":"bash","args":{}}}""")
         val tool = after.items.filterIsInstance<ToolItem>().single()
         assertFalse(tool.running)

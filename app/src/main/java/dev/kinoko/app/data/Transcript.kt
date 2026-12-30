@@ -107,23 +107,34 @@ data class Transcript(
             }
             base.copy(running = true, status = "starting")
         }
-        "request_start" -> copy(status = "reading the prompt", firstTokenMs = 0L, streamChars = 0)
-        "first_token" -> copy(status = "thinking", firstTokenMs = System.currentTimeMillis(), streamChars = 0)
+        "request_start" -> copy(running = true, status = "reading the prompt", firstTokenMs = 0L, streamChars = 0)
+        "prefill" -> {
+            val done = event.optLong("done", 0L)
+            val total = event.optLong("total", 0L)
+            val label = if (total > 0L) {
+                val pct = ((done * 100L) / total).coerceIn(0L, 100L)
+                "reading the prompt ($pct%)"
+            } else {
+                "reading the prompt"
+            }
+            copy(running = true, status = label)
+        }
+        "first_token" -> copy(running = true, status = "thinking", firstTokenMs = System.currentTimeMillis(), streamChars = 0)
         "thinking_delta" -> {
             val delta = event.optString("delta")
-            if (delta.isEmpty()) copy(status = "thinking") else {
+            if (delta.isEmpty()) copy(running = true, status = "thinking") else {
                 val (item, t) = streaming()
                 t.replaceLast(item.copy(thinking = item.thinking + delta))
-                    .copy(status = "thinking")
+                    .copy(running = true, status = "thinking")
                     .withLiveSpeed(delta.length)
             }
         }
         "message_delta" -> {
             val delta = event.optString("delta")
-            if (delta.isEmpty()) copy(status = "writing") else {
+            if (delta.isEmpty()) copy(running = true, status = "writing") else {
                 val (item, t) = streaming()
                 t.replaceLast(item.copy(text = item.text + delta))
-                    .copy(status = "writing")
+                    .copy(running = true, status = "writing")
                     .withLiveSpeed(delta.length)
             }
         }
@@ -159,7 +170,7 @@ data class Transcript(
                 }
             }
         }
-        "tool_pending" -> copy(status = "writing a ${event.optString("name")} call")
+        "tool_pending" -> copy(running = true, status = "writing a ${event.optString("name")} call")
         "tool_start" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
             if (call == null) this else withTool(call.id, call.name, call.args) { prev ->
@@ -170,7 +181,7 @@ data class Transcript(
                     code = enriched?.code ?: prev.code,
                     running = true,
                 )
-            }.copy(status = "running ${call.name}")
+            }.copy(running = true, status = formatToolStatus(call.name, call.args))
         }
         "tool_output" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
@@ -200,20 +211,28 @@ data class Transcript(
                         code = event.optStringOrNull("code") ?: prev.code,
                     )
                 }
-            }
+            }.copy(running = true)
         }
         "tool_end" -> {
             val call = event.optJSONObject("call")?.let(ToolCall::from)
-            if (call == null) this else withTool(call.id, call.name, call.args) { it.copy(running = false) }.copy(status = "thinking")
+            if (call == null) this else withTool(call.id, call.name, call.args) { it.copy(running = false) }.copy(running = true, status = "thinking")
         }
         "queue_change" -> copy(queued = strings(event, "steer") + strings(event, "followUp"))
         "delivered" -> {
             val (key, t) = next("u")
-            t.copy(items = items + UserItem(key, event.optString("text"), steer = true))
+            t.copy(items = items + UserItem(key, event.optString("text"), steer = true), running = true)
         }
-        "compacting" -> copy(status = "summarising the history")
-        "compacted" -> notice("the history was summarised to save room", NoticeItem.Tone.INFO)
+        "compacting" -> {
+            val done = event.optLong("done", 0L)
+            val total = event.optLong("total", 0L)
+            val label = if (total > 0L) "summarising the history ($done/$total)" else "summarising the history"
+            copy(running = true, status = label)
+        }
+        "compacted" -> notice("the history was summarised to save room", NoticeItem.Tone.INFO).copy(running = true, status = "thinking")
+        "approval_request" -> copy(running = true, status = "waiting for approval")
+        "approval_end" -> copy(running = true, status = "thinking")
         "retry" -> notice("retrying (${event.optInt("attempt")}/${event.optInt("of")}): ${event.optString("error")}", NoticeItem.Tone.WARN)
+            .copy(running = true, status = "retrying (${event.optInt("attempt")}/${event.optInt("of")})")
         "run_end" -> {
             val done = finish().copy(running = false, status = null, queued = emptyList(), firstTokenMs = 0L, streamChars = 0)
             when (event.optString("reason")) {
@@ -429,6 +448,28 @@ data class Transcript(
             val pick = listOf("path", "cmd", "command", "pattern", "query", "url", "action").firstOrNull { args.has(it) && args.optString(it).isNotBlank() }
             val text = if (pick != null) args.optString(pick) else args.toString()
             return text.replace('\n', ' ').let { if (it.length > 160) it.take(159) + "…" else it }
+        }
+
+        fun formatToolStatus(name: String, args: JSONObject?): String {
+            val lower = name.lowercase()
+            val path = args?.optString("path").orEmpty().ifBlank { args?.optString("file").orEmpty() }
+            val leaf = path.substringAfterLast('/').take(28)
+            fun clip(s: String, n: Int): String = s.replace('\n', ' ').trim().let { if (it.length <= n) it else it.take(n - 1) + "…" }
+            return when {
+                lower == "read" -> if (leaf.isNotBlank()) "reading $leaf" else "running read"
+                lower == "edit" -> if (leaf.isNotBlank()) "editing $leaf" else "running edit"
+                lower == "write" -> if (leaf.isNotBlank()) "writing $leaf" else "running write"
+                lower == "search" || lower == "grep" || lower == "find" -> {
+                    val q = args?.optString("pattern").orEmpty().ifBlank { args?.optString("query").orEmpty() }
+                    if (q.isNotBlank()) "searching ${clip(q, 24)}" else "running search"
+                }
+                lower == "bash" || lower == "shell" -> {
+                    val cmd = args?.optString("command").orEmpty().ifBlank { args?.optString("cmd").orEmpty() }
+                    if (cmd.isNotBlank()) "running bash · ${clip(cmd, 26)}" else "running bash"
+                }
+                lower == "todo" || lower == "plan" -> "updating plan"
+                else -> "running $name"
+            }
         }
     }
 }

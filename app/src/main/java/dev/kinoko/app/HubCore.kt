@@ -241,7 +241,10 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             is Incoming.Agents -> {
                 val prev = _state.value.agents
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
-                val merged = mergeAllAgents()
+                val merged = mergeAllAgents().map { a ->
+                    val trRun = synchronized(workingTranscripts) { workingTranscripts[a.globalKey]?.running == true }
+                    if (a.state == AgentState.IDLE && a.ended == null && trRun) a.copy(state = AgentState.RUNNING) else a
+                }
                 if (!foreground()) ended(prev, merged).forEach(notifier::finished)
                 if (!foreground()) asking(prev, merged).forEach(notifier::approval)
                 answered(prev, merged).forEach(notifier::answered)
@@ -287,10 +290,29 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                         next
                     }
                     withContext(Dispatchers.Main.immediate) {
-                        if (isDelta) flushTranscriptsSoon()
-                        else {
+                        val syncedState = when {
+                            evType == "run_end" -> AgentState.IDLE
+                            updated.running -> AgentState.RUNNING
+                            else -> null
+                        }
+                        if (isDelta) {
+                            flushTranscriptsSoon()
+                            if (syncedState != null) {
+                                _state.update { st ->
+                                    val curA = st.agents.firstOrNull { it.globalKey == gk }
+                                    if (curA != null && curA.state != syncedState && curA.state != AgentState.EXITED) {
+                                        st.copy(agents = st.agents.map { if (it.globalKey == gk) it.copy(state = syncedState) else it })
+                                    } else st
+                                }
+                            }
+                        } else {
                             synchronized(workingTranscripts) { dirtyTranscripts.remove(gk) }
-                            _state.update { it.copy(transcripts = it.transcripts + (gk to updated)) }
+                            _state.update { st ->
+                                val nextAgents = if (syncedState != null) {
+                                    st.agents.map { if (it.globalKey == gk && it.state != AgentState.EXITED) it.copy(state = syncedState) else it }
+                                } else st.agents
+                                st.copy(agents = nextAgents, transcripts = st.transcripts + (gk to updated))
+                            }
                         }
                     }
                 }
@@ -546,11 +568,26 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         val (hid, aid) = splitKey(open)
         val running = _state.value.transcripts[open]?.running == true
         hush()
-        return sendTo(hid, if (running) "steer" else "prompt") {
+        val sent = sendTo(hid, if (running) "steer" else "prompt") {
             put("agent", aid)
             put("text", text)
             if (files.isNotEmpty()) put("files", filesJson(files))
         }
+        if (sent && !running) {
+            val nextTr = synchronized(workingTranscripts) {
+                val cur = workingTranscripts[open] ?: _state.value.transcripts[open] ?: Transcript()
+                val n = cur.copy(running = true, status = cur.status ?: "starting")
+                workingTranscripts[open] = n
+                n
+            }
+            _state.update { st ->
+                st.copy(
+                    agents = st.agents.map { if (it.globalKey == open && it.state != AgentState.EXITED) it.copy(state = AgentState.RUNNING) else it },
+                    transcripts = st.transcripts + (open to nextTr),
+                )
+            }
+        }
+        return sent
     }
 
     fun followUp(text: String, files: List<Attachment> = emptyList()) {
