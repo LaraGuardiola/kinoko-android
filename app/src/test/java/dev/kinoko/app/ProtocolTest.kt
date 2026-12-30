@@ -194,4 +194,22 @@ class ProtocolTest {
         assertEquals(Incoming.Profile("psilocybe"), Incoming.parse("""{"type":"profile","profile":"psilocybe"}"""))
         assertEquals(Incoming.Profile(null), Incoming.parse("""{"type":"profile","profile":null}"""))
     }
+
+    @Test
+    fun discoveredAgentsTrustHubIdleState() {
+        val opencode = dev.kinoko.app.data.AgentInfo.from(
+            org.json.JSONObject("""{"id":"tmux:%0","origin":"discovered","kind":"tmux","harness":"opencode","state":"idle"}"""),
+        )
+        assertEquals(AgentState.IDLE, reconcileAgentState(opencode, transcriptRunning = true).state)
+
+        val nativeInFlight = dev.kinoko.app.data.AgentInfo.from(
+            org.json.JSONObject("""{"id":"1","origin":"terminal","kind":"kinoko","harness":"kinoko","state":"idle"}"""),
+        )
+        assertEquals(AgentState.RUNNING, reconcileAgentState(nativeInFlight, transcriptRunning = true).state)
+
+        val nativeEnded = dev.kinoko.app.data.AgentInfo.from(
+            org.json.JSONObject("""{"id":"1","origin":"terminal","kind":"kinoko","harness":"kinoko","state":"idle","ended":"done"}"""),
+        )
+        assertEquals(AgentState.IDLE, reconcileAgentState(nativeEnded, transcriptRunning = true).state)
+    }
 }

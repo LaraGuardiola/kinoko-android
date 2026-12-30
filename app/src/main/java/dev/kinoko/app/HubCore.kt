@@ -81,6 +81,19 @@ fun blockKey(source: String, width: Int): String = "$width\u0000$source"
 
 fun toolImageKey(agentGlobalKey: String, path: String): String = "$agentGlobalKey|$path"
 
+/**
+ * Reconciles hub-reported agent state with local transcript running state.
+ * Discovered external/tmux harnesses (like OpenCode) never emit `run_end` or `ended`, so the
+ * hub's polled state is authoritative; only native Kinoko agents use transcript running to bridge
+ * brief `agents` vs streaming races before `ended` is reported.
+ */
+internal fun reconcileAgentState(agent: AgentInfo, transcriptRunning: Boolean): AgentInfo =
+    if (!agent.discovered && agent.state == AgentState.IDLE && agent.ended == null && transcriptRunning) {
+        agent.copy(state = AgentState.RUNNING)
+    } else {
+        agent
+    }
+
 class HubCore(private val app: Application, private val foreground: () -> Boolean) {
     private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = HubStore(app)
@@ -211,6 +224,25 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         }
     }
 
+    private fun clearStaleTranscriptRunning(agents: List<AgentInfo>): Map<String, Transcript> {
+        val cleared = HashMap<String, Transcript>()
+        synchronized(workingTranscripts) {
+            for (a in agents) {
+                val shouldClear = (a.discovered && a.state != AgentState.RUNNING) ||
+                    (!a.discovered && a.state == AgentState.IDLE && a.ended != null)
+                if (!shouldClear) continue
+                val cur = workingTranscripts[a.globalKey]
+                if (cur != null && cur.running) {
+                    val idle = cur.copy(running = false, status = null)
+                    workingTranscripts[a.globalKey] = idle
+                    dirtyTranscripts.remove(a.globalKey)
+                    cleared[a.globalKey] = idle
+                }
+            }
+        }
+        return cleared
+    }
+
     private fun receive(hostId: String, msg: Incoming) {
         when (msg) {
             is Incoming.Hello -> {
@@ -229,9 +261,12 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 }
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
                 attachedHarnessesByHost[hostId] = msg.attachedHarnesses
+                val mergedHello = mergeAllAgents()
+                val clearedHello = clearStaleTranscriptRunning(mergedHello)
                 _state.update {
                     it.copy(
-                        agents = mergeAllAgents(),
+                        agents = mergedHello,
+                        transcripts = if (clearedHello.isEmpty()) it.transcripts else it.transcripts + clearedHello,
                         profile = msg.profile ?: it.profile,
                         attachedHarnesses = currentAttachedHarnesses(),
                     )
@@ -241,14 +276,21 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             is Incoming.Agents -> {
                 val prev = _state.value.agents
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
-                val merged = mergeAllAgents().map { a ->
+                val rawMerged = mergeAllAgents()
+                val cleared = clearStaleTranscriptRunning(rawMerged)
+                val merged = rawMerged.map { a ->
                     val trRun = synchronized(workingTranscripts) { workingTranscripts[a.globalKey]?.running == true }
-                    if (a.state == AgentState.IDLE && a.ended == null && trRun) a.copy(state = AgentState.RUNNING) else a
+                    reconcileAgentState(a, trRun)
                 }
                 if (!foreground()) ended(prev, merged).forEach(notifier::finished)
                 if (!foreground()) asking(prev, merged).forEach(notifier::approval)
                 answered(prev, merged).forEach(notifier::answered)
-                _state.update { it.copy(agents = merged) }
+                _state.update {
+                    it.copy(
+                        agents = merged,
+                        transcripts = if (cleared.isEmpty()) it.transcripts else it.transcripts + cleared,
+                    )
+                }
             }
             is Incoming.Projects -> {
                 attachedHarnessesByHost[hostId] = msg.harnesses
@@ -263,7 +305,8 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
             is Incoming.Folders -> _state.update { it.copy(folders = msg) }
             is Incoming.History -> {
                 val gk = hostKey(hostId, msg.agent)
-                val running = msg.info?.state == AgentState.RUNNING
+                val infoState = msg.info?.state
+                val running = infoState == AgentState.RUNNING
                 viewModelScope.launch(transcriptWorker) {
                     val built = Transcript.of(msg.messages, msg.live, running)
                     synchronized(workingTranscripts) {
@@ -271,7 +314,17 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                         dirtyTranscripts.remove(gk)
                     }
                     withContext(Dispatchers.Main.immediate) {
-                        _state.update { it.copy(transcripts = it.transcripts + (gk to built)) }
+                        if (infoState != null) {
+                            agentsByHost[hostId] = agentsByHost[hostId].orEmpty().map {
+                                if (it.globalKey == gk && it.state != AgentState.EXITED) it.copy(state = infoState) else it
+                            }
+                        }
+                        _state.update { st ->
+                            val nextAgents = if (infoState != null) {
+                                st.agents.map { if (it.globalKey == gk && it.state != AgentState.EXITED) it.copy(state = infoState) else it }
+                            } else st.agents
+                            st.copy(agents = nextAgents, transcripts = st.transcripts + (gk to built))
+                        }
                     }
                 }
             }
@@ -576,12 +629,13 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         val (hid, aid) = splitKey(open)
         val running = _state.value.transcripts[open]?.running == true
         hush()
+        val agent = _state.value.agents.firstOrNull { it.globalKey == open }
         val sent = sendTo(hid, if (running) "steer" else "prompt") {
             put("agent", aid)
             put("text", text)
             if (files.isNotEmpty()) put("files", filesJson(files))
         }
-        if (sent && !running) {
+        if (sent && !running && agent?.discovered != true) {
             val nextTr = synchronized(workingTranscripts) {
                 val cur = workingTranscripts[open] ?: _state.value.transcripts[open] ?: Transcript()
                 val n = cur.copy(running = true, status = cur.status ?: "starting")
