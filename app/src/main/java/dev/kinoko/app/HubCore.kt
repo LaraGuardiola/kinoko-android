@@ -344,8 +344,11 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                     synchronized(workingTranscripts) { workingTranscripts[gk] = Transcript(); dirtyTranscripts.remove(gk) }
                     _state.update { it.copy(transcripts = it.transcripts + (gk to Transcript())) }
                 }
-                if ((r.items != null || r.title != null) && !r.reset) _state.update { it.copy(panel = r) }
-                else {
+                if ((r.items != null || r.title != null) && !r.reset) {
+                    _state.update { it.copy(panel = r) }
+                } else if (_state.value.panelCommand == "jobs" && !r.reset && r.text != null) {
+                    _state.update { it.copy(panel = r.copy(title = "Shells")) }
+                } else {
                     _state.update { it.copy(panel = null, panelCommand = null) }
                     r.text?.let { _messages.trySend(it) }
                 }
@@ -355,7 +358,7 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 _state.update { it.copy(rendered = it.rendered + (key to msg.lines)) }
             }
             is Incoming.Error -> {
-                _state.update { it.copy(commandBusy = false) }
+                _state.update { st -> st.copy(commandBusy = false, panelCommand = if (st.panel == null) null else st.panelCommand) }
                 val key = asked.remove(msg.id)
                 when {
                     key != null -> _state.update { it.copy(rendered = it.rendered + (key to emptyList())) }
@@ -480,6 +483,11 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         recomputeConnection()
         attach(normalized)
         loadCommands()
+    }
+
+    fun openJobs(agentGlobalKey: String) {
+        open(agentGlobalKey)
+        command("jobs", "")
     }
 
     fun loadCommands() {

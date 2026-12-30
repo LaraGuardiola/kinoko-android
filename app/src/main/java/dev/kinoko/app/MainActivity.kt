@@ -163,6 +163,7 @@ fun App(vm: HubCore) {
                         folders = state.folders,
                         onFolders = { vm.findFolders(it) },
                         onOpen = vm::open,
+                        onOpenJobs = vm::openJobs,
                         onStop = vm::stop,
                         onLoadProjects = { vm.loadProjects() },
                         onStart = { cwd, session, harness -> vm.start(cwd, session, harness) },

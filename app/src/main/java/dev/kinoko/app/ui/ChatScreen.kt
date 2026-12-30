@@ -322,7 +322,10 @@ fun ChatScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(Kinoko.honeyWash)
                                 .border(1.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
-                                .clickable { keyboard?.hide(); onCommand("jobs", "") }
+                                .clickable {
+                                    keyboard?.hide()
+                                    if (panel != null && panelCommand == "jobs") onClosePanel() else onCommand("jobs", "")
+                                }
                                 .padding(horizontal = 8.dp, vertical = 2.5.dp),
                         ) {
                             Icon(
@@ -357,10 +360,14 @@ fun ChatScreen(
             }
             val slash = draft.startsWith("/")
             LaunchedEffect(slash) { if (slash && commands.isEmpty()) onLoadCommands() }
-            if (panelCommand == "jobs" && panel != null && panel.items == null) {
-                LaunchedEffect(panel) {
-                    delay(1500)
-                    onRefreshPanel()
+            if (panelCommand == "jobs" && panel != null) {
+                val liveJobWindow = panel.items == null && runningShell(panelCommand, panel) != null
+                val liveJobList = panel.items != null && panel.items.any { it.current }
+                if (liveJobWindow || liveJobList) {
+                    LaunchedEffect(panel) {
+                        delay(if (liveJobWindow) 1500 else 2000)
+                        onRefreshPanel()
+                    }
                 }
             }
             agent?.approval?.let { ask ->
