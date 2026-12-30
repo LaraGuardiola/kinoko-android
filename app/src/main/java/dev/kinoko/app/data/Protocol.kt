@@ -129,6 +129,7 @@ data class Message(
     val diff: String? = null,
     val code: String? = null,
     val imagePayloads: List<ImageData> = emptyList(),
+    val tokPerSec: Double? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -145,6 +146,7 @@ data class Message(
         if (diff != null) put("diff", diff)
         if (code != null) put("code", code)
         if (stop != null) put("stop", stop)
+        if (tokPerSec != null && tokPerSec > 0.0) put("usage", JSONObject().put("tokPerSec", tokPerSec))
     }
 
     companion object {
@@ -167,6 +169,9 @@ data class Message(
                 diff = o.optStringOrNull("diff"),
                 code = o.optStringOrNull("code"),
                 imagePayloads = payloads,
+                tokPerSec = o.optJSONObject("usage")
+                    ?.optDouble("tokPerSec", Double.NaN)
+                    ?.takeIf { !it.isNaN() && it > 0.0 },
             )
         }
     }

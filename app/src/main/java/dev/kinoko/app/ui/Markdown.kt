@@ -1,9 +1,15 @@
 package dev.kinoko.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
@@ -303,7 +309,11 @@ fun Markdown(text: String, modifier: Modifier = Modifier, streaming: Boolean = f
     val parsed = remember(text) { blocks(text) }
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            parsed.forEachIndexed { i, block -> MarkdownBlock(block, last = streaming && i == parsed.lastIndex) }
+            parsed.forEachIndexed { i, block ->
+                key(i) {
+                    MarkdownBlock(block, last = streaming && i == parsed.lastIndex, animateIn = streaming)
+                }
+            }
         }
     }
 }
@@ -361,10 +371,73 @@ fun DrawnBlock(source: String, copy: String, fallback: @Composable () -> Unit) {
 }
 
 @Composable
-private fun MarkdownBlock(block: Block, last: Boolean = false) {
+private fun StreamingText(
+    text: AnnotatedString,
+    style: TextStyle,
+    color: Color = Color.Unspecified,
+    streaming: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!streaming || text.isEmpty()) {
+        Text(text, style = style, color = color, modifier = modifier)
+        return
+    }
+    var lastLen by remember { mutableIntStateOf(text.length) }
+    var fadeOrigin by remember { mutableIntStateOf(0) }
+    val reveal = remember { Animatable(if (text.isNotEmpty()) 0.2f else 1f) }
+    val total = text.length
+    LaunchedEffect(total) {
+        if (total > lastLen) {
+            fadeOrigin = maxOf(lastLen, total - 40)
+            lastLen = total
+            reveal.snapTo(0.18f)
+            reveal.animateTo(1f, animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        } else if (total < lastLen) {
+            fadeOrigin = total
+            lastLen = total
+            reveal.snapTo(1f)
+        } else if (reveal.value < 1f) {
+            reveal.animateTo(1f, animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        }
+    }
+    val baseColor = when {
+        color != Color.Unspecified -> color
+        style.color != Color.Unspecified -> style.color
+        else -> Kinoko.text
+    }
+    val fadeStart = fadeOrigin.coerceIn(0, total)
+    val displayed = if (fadeStart < total && reveal.value < 0.99f) {
+        buildAnnotatedString {
+            append(text)
+            val spanLen = total - fadeStart
+            // Smooth 4-band gradient fade across the newly streamed tail
+            val bands = minOf(4, spanLen)
+            for (b in 0 until bands) {
+                val bStart = fadeStart + (spanLen * b) / bands
+                val bEnd = fadeStart + (spanLen * (b + 1)) / bands
+                if (bEnd > bStart) {
+                    val progress = (reveal.value - b * 0.14f).coerceIn(0.12f, 1f)
+                    addStyle(SpanStyle(color = baseColor.copy(alpha = progress)), bStart, bEnd)
+                }
+            }
+        }
+    } else {
+        text
+    }
+    Text(displayed, style = style, color = color, modifier = modifier)
+}
+
+@Composable
+private fun MarkdownBlock(block: Block, last: Boolean = false, animateIn: Boolean = false) {
     val body = MaterialTheme.typography.bodyLarge
     val blocks = LocalBlocks.current
     val inline = { text: String -> inline(text, math = { tex -> blocks?.math(tex) }) }
+    val blockAlpha = remember { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (blockAlpha.value < 1f) {
+            blockAlpha.animateTo(1f, animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing))
+        }
+    }
     LaunchedEffect(block) {
         when (block) {
             is Block.Heading -> blocks?.requestMath(block.text)
@@ -374,8 +447,9 @@ private fun MarkdownBlock(block: Block, last: Boolean = false) {
             else -> Unit
         }
     }
+    val fadeMod = if (blockAlpha.value < 0.99f) Modifier.graphicsLayer { alpha = blockAlpha.value } else Modifier
     when (block) {
-        is Block.Heading -> Text(
+        is Block.Heading -> StreamingText(
             inline(block.text),
             style = body.copy(fontSize = when (block.level) { 1 -> 22.sp; 2 -> 19.sp; else -> 17.sp }, fontWeight = FontWeight.Bold),
             color = when (block.level) {
@@ -383,26 +457,29 @@ private fun MarkdownBlock(block: Block, last: Boolean = false) {
                 2 -> Kinoko.lavender
                 else -> Kinoko.honey
             },
-            modifier = Modifier.padding(top = 4.dp),
+            streaming = last,
+            modifier = fadeMod.padding(top = 4.dp),
         )
-        is Block.Paragraph -> Text(inline(block.text), style = body)
-        is Block.ListItem -> Row(Modifier.padding(start = (block.depth * 16).dp)) {
+        is Block.Paragraph -> StreamingText(inline(block.text), style = body, streaming = last, modifier = fadeMod)
+        is Block.ListItem -> Row(fadeMod.padding(start = (block.depth * 16).dp)) {
             Text(block.marker, style = body, color = when (block.marker) { "•", "☑" -> Kinoko.softRed; "☐" -> Kinoko.muted; else -> Kinoko.cream }, modifier = Modifier.width(22.dp))
-            Text(inline(block.text), style = body)
+            StreamingText(inline(block.text), style = body, streaming = last)
         }
-        is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+        is Block.Quote -> Row(fadeMod.height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(Kinoko.muted, RoundedCornerShape(2.dp)))
-            Text(inline(block.text), style = body.copy(fontStyle = FontStyle.Italic), color = Kinoko.muted, modifier = Modifier.padding(start = 10.dp))
+            StreamingText(inline(block.text), style = body.copy(fontStyle = FontStyle.Italic), color = Kinoko.muted, streaming = last, modifier = Modifier.padding(start = 10.dp))
         }
         is Block.Code -> {
             val isTerminal = block.lang.equals("console", ignoreCase = true) || block.lang.equals("terminal", ignoreCase = true)
-            if (!isTerminal && block.closed && block.raw.isNotEmpty()) DrawnBlock(block.raw, block.text) { CodeBlock(block.lang, block.text) }
-            else CodeBlock(block.lang, block.text)
+            Box(fadeMod) {
+                if (!isTerminal && block.closed && block.raw.isNotEmpty()) DrawnBlock(block.raw, block.text) { CodeBlock(block.lang, block.text) }
+                else CodeBlock(block.lang, block.text)
+            }
         }
-        is Block.Math -> DrawnBlock(block.raw, block.tex) { Text(block.raw, style = body) }
-        is Block.Tree -> if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("", block.raw) } else CodeBlock("", block.raw)
-        is Block.Table -> if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("table", block.raw) } else CodeBlock("table", block.raw)
-        Block.Rule -> HorizontalDivider(color = Kinoko.line)
+        is Block.Math -> Box(fadeMod) { DrawnBlock(block.raw, block.tex) { Text(block.raw, style = body) } }
+        is Block.Tree -> Box(fadeMod) { if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("", block.raw) } else CodeBlock("", block.raw) }
+        is Block.Table -> Box(fadeMod) { if (!last) DrawnBlock(block.raw, block.raw) { CodeBlock("table", block.raw) } else CodeBlock("table", block.raw) }
+        Block.Rule -> HorizontalDivider(color = Kinoko.line, modifier = fadeMod)
     }
 }
 
