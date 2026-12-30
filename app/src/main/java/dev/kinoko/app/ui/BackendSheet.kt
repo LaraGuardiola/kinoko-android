@@ -137,8 +137,14 @@ fun BackendSheet(
     var forceNext by remember { mutableStateOf(false) }
     val isSwitching = switching || backends?.switching != null
     val gpu = backends?.gpu
+    val ram = backends?.ram
     val vramPct = if (gpu != null && gpu.vramTotalMb > 0) {
         (gpu.vramUsedMb.toFloat() / gpu.vramTotalMb.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val ramPct = if (ram != null && ram.totalMb > 0) {
+        (ram.usedMb.toFloat() / ram.totalMb.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -165,7 +171,7 @@ fun BackendSheet(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Outlined.Memory, contentDescription = null, tint = Kinoko.mint, modifier = Modifier.size(20.dp))
                     Text(
-                        "GPU Load Balancer",
+                        "Load Balancer",
                         fontFamily = StudioSans,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
@@ -177,11 +183,16 @@ fun BackendSheet(
                 }
             }
 
-            if (gpu != null && gpu.vramTotalMb > 0) {
+            if ((gpu != null && gpu.vramTotalMb > 0) || (ram != null && ram.totalMb > 0)) {
                 val barColor = when {
                     vramPct > 0.88f -> Kinoko.coral
                     vramPct > 0.62f -> Kinoko.honey
                     else -> Kinoko.mint
+                }
+                val ramBarColor = when {
+                    ramPct > 0.88f -> Kinoko.coral
+                    ramPct > 0.68f -> Kinoko.honey
+                    else -> Kinoko.lavender
                 }
                 Column(
                     Modifier
@@ -190,56 +201,93 @@ fun BackendSheet(
                         .background(Kinoko.panel)
                         .border(1.dp, Kinoko.line, RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            gpu.name.ifBlank { "GPU" },
-                            fontFamily = StudioMono,
-                            fontSize = 11.sp,
-                            color = Kinoko.text2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            String.format(Locale.US, "%.1f / %.1f GB · %d°C", gpu.vramUsedMb / 1024.0, gpu.vramTotalMb / 1024.0, gpu.tempC),
-                            fontFamily = StudioMono,
-                            fontSize = 11.sp,
-                            color = barColor,
-                        )
+                    if (gpu != null && gpu.vramTotalMb > 0) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    "VRAM · ${gpu.name.ifBlank { "GPU" }}",
+                                    fontFamily = StudioMono,
+                                    fontSize = 11.sp,
+                                    color = Kinoko.text2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    String.format(Locale.US, "%.1f / %.1f GB · %d°C", gpu.vramUsedMb / 1024.0, gpu.vramTotalMb / 1024.0, gpu.tempC),
+                                    fontFamily = StudioMono,
+                                    fontSize = 11.sp,
+                                    color = barColor,
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Kinoko.night),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(vramPct)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(barColor),
+                                )
+                            }
+                        }
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Kinoko.night),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(vramPct)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(barColor),
-                        )
+                    if (ram != null && ram.totalMb > 0) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    "RAM",
+                                    fontFamily = StudioMono,
+                                    fontSize = 11.sp,
+                                    color = Kinoko.text2,
+                                )
+                                Text(
+                                    String.format(Locale.US, "%.1f / %.1f GB (%d%%)", ram.usedMb / 1024.0, ram.totalMb / 1024.0, (ramPct * 100).toInt()),
+                                    fontFamily = StudioMono,
+                                    fontSize = 11.sp,
+                                    color = ramBarColor,
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Kinoko.night),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(ramPct)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(ramBarColor),
+                                )
+                            }
+                        }
                     }
-                    if (backends.switching != null) {
+                    if (backends?.switching != null) {
                         Text(
                             "Switching → ${backends.switching.to} (${backends.switching.phase})…",
                             fontFamily = StudioMono,
                             fontSize = 11.sp,
                             color = Kinoko.honey,
                         )
-                    } else if (backends.busy > 0) {
+                    } else if ((backends?.busy ?: 0) > 0) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                "${backends.busy} active run(s) — safe switch blocked",
+                                "${backends?.busy ?: 0} active run(s) — safe switch blocked",
                                 fontFamily = StudioMono,
                                 fontSize = 11.sp,
                                 color = Kinoko.honey,

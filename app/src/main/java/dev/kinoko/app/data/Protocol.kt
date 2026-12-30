@@ -232,6 +232,18 @@ data class GpuInfo(
     }
 }
 
+data class RamInfo(
+    val usedMb: Int,
+    val totalMb: Int,
+) {
+    companion object {
+        fun from(o: JSONObject?) = o?.let {
+            val total = it.optInt("totalMb", 0)
+            if (total > 0) RamInfo(usedMb = it.optInt("usedMb", 0), totalMb = total) else null
+        }
+    }
+}
+
 data class SwitchingInfo(val to: String, val phase: String, val since: Long) {
     companion object {
         fun from(o: JSONObject?): SwitchingInfo? {
@@ -280,6 +292,7 @@ data class BackendInfo(
 
 data class BackendsState(
     val gpu: GpuInfo?,
+    val ram: RamInfo? = null,
     val active: String?,
     val busy: Int,
     val switching: SwitchingInfo?,
@@ -288,6 +301,7 @@ data class BackendsState(
     companion object {
         fun from(o: JSONObject) = BackendsState(
             gpu = GpuInfo.from(o.optJSONObject("gpu")),
+            ram = RamInfo.from(o.optJSONObject("ram")),
             active = o.optStringOrNull("active")?.takeIf { it.isNotBlank() },
             busy = o.optInt("busy", 0),
             switching = SwitchingInfo.from(o.optJSONObject("switching")),

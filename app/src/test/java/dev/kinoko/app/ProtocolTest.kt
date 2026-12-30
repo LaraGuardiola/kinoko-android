@@ -226,6 +226,7 @@ class ProtocolTest {
             {
               "type":"backends",
               "gpu":{"name":"RTX 4070","vramUsedMb":7400,"vramTotalMb":8188,"utilPct":24,"tempC":52},
+              "ram":{"usedMb":18432,"totalMb":32768},
               "active":"qwen4",
               "busy":1,
               "switching":{"to":"qwen4-x4","phase":"draining","since":1700},
@@ -238,6 +239,8 @@ class ProtocolTest {
         val parsed = Incoming.parse(raw) as Incoming.Backends
         assertEquals("RTX 4070", parsed.state.gpu?.name)
         assertEquals(7400, parsed.state.gpu?.vramUsedMb)
+        assertEquals(18432, parsed.state.ram?.usedMb)
+        assertEquals(32768, parsed.state.ram?.totalMb)
         assertEquals("qwen4", parsed.state.active)
         assertEquals(1, parsed.state.busy)
         assertEquals("qwen4-x4", parsed.state.switching?.to)
