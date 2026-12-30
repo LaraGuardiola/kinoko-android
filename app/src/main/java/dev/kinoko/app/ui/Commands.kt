@@ -127,10 +127,12 @@ fun CommandPanel(result: CommandResult, command: String, busy: Boolean, onAct: (
             }
             else Text(it, color = Kinoko.cream, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
+        val uniqueItems = remember(result.items) { result.items.orEmpty().distinctBy { it.name } }
         LazyColumn(Modifier.heightIn(max = PANEL_MAX)) {
-            items(result.items.orEmpty(), key = { it.name }) { item ->
+            items(uniqueItems, key = { it.name }) { item ->
                 var menu by remember { mutableStateOf(false) }
                 var armed by remember { mutableStateOf(false) }
+                var stopArmed by remember(item.name) { mutableStateOf(false) }
                 Box {
                     Row(
                         Modifier.fillMaxWidth().combinedClickable(enabled = !busy, onClick = { onAct(tapArg(command, item)) }, onLongClick = { if (item.installed && !picksOne(command)) menu = true })
@@ -157,6 +159,18 @@ fun CommandPanel(result: CommandResult, command: String, busy: Boolean, onAct: (
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        if (command == "jobs" && item.current) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (stopArmed) "Tap again" else "Stop",
+                                color = Kinoko.softRed,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !busy) { if (stopArmed) onAct("stop ${item.name}") else stopArmed = true }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
                         if (!picksOne(command) && !item.installed) Text("install", style = MaterialTheme.typography.labelSmall, color = Kinoko.blue)
                     }
                     DropdownMenu(menu, { menu = false; armed = false }) {
@@ -170,6 +184,15 @@ fun CommandPanel(result: CommandResult, command: String, busy: Boolean, onAct: (
                 }
             }
         }
-        result.hint?.let { Text(it, color = Kinoko.muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
+        result.hint?.let {
+            Text(
+                it,
+                color = Kinoko.muted,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
     }
 }

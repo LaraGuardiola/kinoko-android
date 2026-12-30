@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 import dev.kinoko.app.Attachment
 import dev.kinoko.app.data.AgentInfo
+import dev.kinoko.app.data.AgentState
 import dev.kinoko.app.data.AssistantItem
 import dev.kinoko.app.data.CommandInfo
 import dev.kinoko.app.data.CommandResult
@@ -137,6 +138,7 @@ fun ChatScreen(
     BackHandler(enabled = panel != null) { onClosePanel() }
     val keyboard = LocalSoftwareKeyboardController.current
     val t = transcript ?: Transcript()
+    val isRunning = t.running || agent?.state == AgentState.RUNNING
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var draft by rememberSaveable { mutableStateOf("") }
@@ -177,7 +179,7 @@ fun ChatScreen(
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (agent != null) {
-                                    StateDot(agent.state)
+                                    StateDot(if (isRunning && agent.state != AgentState.EXITED) AgentState.RUNNING else agent.state)
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(
@@ -296,7 +298,14 @@ fun ChatScreen(
             }
             val shells = agent?.jobs
             val tps = t.tokPerSec?.takeIf { it > 0.0 }
-            AnimatedVisibility(t.running || shells != null || tps != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            val liveStatus = remember(t.status, t.items, isRunning) {
+                if (!isRunning) null
+                else t.status?.takeIf { it.isNotBlank() }
+                    ?: (t.items.lastOrNull { it is ToolItem && it.running } as? ToolItem)?.let { "running ${it.name}" }
+                    ?: (t.items.lastOrNull { it is AssistantItem && it.streaming } as? AssistantItem)?.let { if (it.text.isNotBlank()) "writing" else "thinking" }
+                    ?: "working"
+            }
+            AnimatedVisibility(isRunning || shells != null || tps != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -304,7 +313,7 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.weight(1f)) { if (t.running) Status(t.status, t.queued) }
+                    Box(Modifier.weight(1f)) { if (isRunning) Status(liveStatus, t.queued) }
                     if (shells != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -313,7 +322,10 @@ fun ChatScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(Kinoko.honeyWash)
                                 .border(1.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
-                                .clickable { keyboard?.hide(); onCommand("jobs", "") }
+                                .clickable {
+                                    keyboard?.hide()
+                                    if (panel != null && panelCommand == "jobs") onClosePanel() else onCommand("jobs", "")
+                                }
                                 .padding(horizontal = 8.dp, vertical = 2.5.dp),
                         ) {
                             Icon(
@@ -348,10 +360,14 @@ fun ChatScreen(
             }
             val slash = draft.startsWith("/")
             LaunchedEffect(slash) { if (slash && commands.isEmpty()) onLoadCommands() }
-            if (panelCommand == "jobs" && panel != null && panel.items == null) {
-                LaunchedEffect(panel) {
-                    delay(1500)
-                    onRefreshPanel()
+            if (panelCommand == "jobs" && panel != null) {
+                val liveJobWindow = panel.items == null && runningShell(panelCommand, panel) != null
+                val liveJobList = panel.items != null && panel.items.any { it.current }
+                if (liveJobWindow || liveJobList) {
+                    LaunchedEffect(panel) {
+                        delay(if (liveJobWindow) 1500 else 2000)
+                        onRefreshPanel()
+                    }
                 }
             }
             agent?.approval?.let { ask ->
@@ -413,7 +429,7 @@ fun ChatScreen(
                     ready = draft.isNotBlank() || attachments.isNotEmpty(),
                     draft = draft,
                     onDraft = { draft = it },
-                    running = t.running,
+                    running = isRunning,
                     onSend = {
                         val text = draft.trim()
                         if (text.startsWith("/")) {
@@ -605,8 +621,8 @@ private fun Composer(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 50.dp, max = 180.dp)
-                    .border(1.dp, Kinoko.line2, RoundedCornerShape(24.dp)),
-                shape = RoundedCornerShape(24.dp),
+                    .border(1.dp, Kinoko.line2, RoundedCornerShape(16.dp)),
+                shape = RoundedCornerShape(16.dp),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Kinoko.inputBg,
                     unfocusedContainerColor = Kinoko.inputBg,

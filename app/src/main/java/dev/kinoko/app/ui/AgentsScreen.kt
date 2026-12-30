@@ -160,6 +160,7 @@ fun AgentsScreen(
     folders: Incoming.Folders?,
     onFolders: (String) -> Unit,
     onOpen: (String) -> Unit,
+    onOpenJobs: (String) -> Unit = onOpen,
     onStop: (String) -> Unit,
     onLoadProjects: () -> Unit,
     onStart: (cwd: String, session: String?, harness: String?) -> Unit,
@@ -315,6 +316,7 @@ fun AgentsScreen(
                         AgentCard(
                             agent = agent,
                             showHost = multiHost,
+                            onOpenJobs = { onOpenJobs(agent.globalKey) },
                             modifier = Modifier.animateItem().combinedClickable(
                                 onClick = { onOpen(agent.globalKey) },
                                 onLongClick = { actions = true },
@@ -486,7 +488,7 @@ private fun HarnessStrip(
 }
 
 @Composable
-private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
+private fun AgentCard(agent: AgentInfo, showHost: Boolean, onOpenJobs: () -> Unit, modifier: Modifier) {
     val active = agent.state == AgentState.RUNNING
     val shape = RoundedCornerShape(18.dp)
     Surface(
@@ -540,8 +542,10 @@ private fun AgentCard(agent: AgentInfo, showHost: Boolean, modifier: Modifier) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
-                                .background(Kinoko.honeyWash, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Kinoko.honeyWash)
                                 .border(0.75.dp, Kinoko.honeyLine, RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenJobs)
                                 .padding(horizontal = 6.dp, vertical = 1.5.dp),
                         ) {
                             Icon(
