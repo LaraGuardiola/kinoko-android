@@ -212,6 +212,90 @@ data class CommandResult(val title: String?, val text: String?, val items: List<
     }
 }
 
+data class GpuInfo(
+    val name: String,
+    val vramUsedMb: Int,
+    val vramTotalMb: Int,
+    val utilPct: Int,
+    val tempC: Int,
+) {
+    companion object {
+        fun from(o: JSONObject?) = o?.let {
+            GpuInfo(
+                name = it.optString("name"),
+                vramUsedMb = it.optInt("vramUsedMb", 0),
+                vramTotalMb = it.optInt("vramTotalMb", 0),
+                utilPct = it.optInt("utilPct", 0),
+                tempC = it.optInt("tempC", 0),
+            )
+        }
+    }
+}
+
+data class SwitchingInfo(val to: String, val phase: String, val since: Long) {
+    companion object {
+        fun from(o: JSONObject?): SwitchingInfo? {
+            if (o == null) return null
+            val to = o.optString("to")
+            val phase = o.optString("phase")
+            if (to.isBlank() && phase.isBlank()) return null
+            return SwitchingInfo(to, phase, o.optLong("since", 0L))
+        }
+    }
+}
+
+data class BackendInfo(
+    val id: String,
+    val label: String,
+    val kind: String,
+    val model: String,
+    val baseUrl: String,
+    val port: Int,
+    val slots: Int,
+    val contextWindow: Int,
+    val gpuExclusive: Boolean,
+    val active: Boolean,
+    val loadedModel: String? = null,
+    val loadedContext: Int = 0,
+    val loadedSlots: Int = 0,
+) {
+    companion object {
+        fun from(o: JSONObject) = BackendInfo(
+            id = o.optString("id"),
+            label = o.optString("label"),
+            kind = o.optString("kind", "llm"),
+            model = o.optString("model"),
+            baseUrl = o.optString("baseUrl"),
+            port = o.optInt("port", 0),
+            slots = o.optInt("slots", 1),
+            contextWindow = o.optInt("contextWindow", 0),
+            gpuExclusive = o.optBoolean("gpuExclusive", true),
+            active = o.optBoolean("active", false),
+            loadedModel = o.optStringOrNull("loadedModel"),
+            loadedContext = o.optInt("loadedContext", 0),
+            loadedSlots = o.optInt("loadedSlots", 0),
+        )
+    }
+}
+
+data class BackendsState(
+    val gpu: GpuInfo?,
+    val active: String?,
+    val busy: Int,
+    val switching: SwitchingInfo?,
+    val backends: List<BackendInfo>,
+) {
+    companion object {
+        fun from(o: JSONObject) = BackendsState(
+            gpu = GpuInfo.from(o.optJSONObject("gpu")),
+            active = o.optStringOrNull("active")?.takeIf { it.isNotBlank() },
+            busy = o.optInt("busy", 0),
+            switching = SwitchingInfo.from(o.optJSONObject("switching")),
+            backends = o.optJSONArray("backends").objects().map(BackendInfo::from),
+        )
+    }
+}
+
 /** What the computer sends over the WebSocket. */
 sealed interface Incoming {
     data class Hello(
@@ -235,6 +319,7 @@ sealed interface Incoming {
     data class Commands(val agent: String, val commands: List<CommandInfo>) : Incoming
     data class Ran(val id: String?, val agent: String, val result: CommandResult) : Incoming
     data class Rendered(val id: String?, val lines: List<String>) : Incoming
+    data class Backends(val state: BackendsState) : Incoming
     data class Error(val id: String?, val detail: String) : Incoming
 
     companion object {
@@ -267,6 +352,7 @@ sealed interface Incoming {
                 "event" -> o.optJSONObject("event")?.let { Event(o.optString("agent"), it) }
                 "commands" -> Commands(o.optString("agent"), o.optJSONArray("commands").objects().map { CommandInfo(it.optString("name"), it.optString("description"), it.optString("kind")) })
                 "rendered" -> Rendered(o.optStringOrNull("id"), o.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList())
+                "backends" -> Backends(BackendsState.from(o))
                 "command_result" -> Ran(o.optStringOrNull("id"), o.optString("agent"), CommandResult.from(o.optJSONObject("result") ?: JSONObject()))
                 "ok" -> Ok(o.optStringOrNull("id"), o.optJSONObject("agent")?.let { AgentInfo.from(it) }, o.optStringOrNull("text"))
                 "error" -> Error(o.optStringOrNull("id"), o.optString("detail", "refused"))

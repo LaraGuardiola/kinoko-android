@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kinoko.app.data.AgentInfo
 import dev.kinoko.app.data.AgentState
+import dev.kinoko.app.data.BackendsState
 import dev.kinoko.app.data.Connection
 import dev.kinoko.app.data.Hub
 import dev.kinoko.app.data.Incoming
@@ -165,8 +166,14 @@ fun AgentsScreen(
     onLoadProjects: () -> Unit,
     onStart: (cwd: String, session: String?, harness: String?) -> Unit,
     onForget: () -> Unit,
+    backends: BackendsState? = null,
+    backendSwitching: Boolean = false,
+    onRefreshBackends: () -> Unit = {},
+    onSwitchBackend: (String, Boolean) -> Unit = { _, _ -> },
+    onStopBackend: (Boolean) -> Unit = {},
 ) {
     var sheet by remember { mutableStateOf(false) }
+    var backendSheet by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var selectedHarness by remember { mutableStateOf<String?>(null) }
     val hostAgents = remember(agents, selectedHostId) {
@@ -220,6 +227,12 @@ fun AgentsScreen(
                         }
                     },
                     actions = {
+                        GpuStatusPill(
+                            backends = backends,
+                            switching = backendSwitching,
+                            onClick = { backendSheet = true; onRefreshBackends() },
+                            modifier = Modifier.padding(end = 2.dp),
+                        )
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "menu", tint = Kinoko.text2) }
                             DropdownMenu(menu, { menu = false }, containerColor = Kinoko.panel) {
@@ -338,6 +351,16 @@ fun AgentsScreen(
                 onStart(cwd, session, harness)
             }
         }
+    }
+    if (backendSheet) {
+        BackendSheet(
+            backends = backends,
+            switching = backendSwitching,
+            onDismiss = { backendSheet = false },
+            onRefresh = onRefreshBackends,
+            onSwitch = { id, force -> onSwitchBackend(id, force) },
+            onStop = { force -> onStopBackend(force) },
+        )
     }
 }
 

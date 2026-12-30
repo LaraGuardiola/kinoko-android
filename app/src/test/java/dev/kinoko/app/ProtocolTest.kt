@@ -219,4 +219,31 @@ class ProtocolTest {
         assertTrue(appTmux.discovered)
         assertEquals(AgentState.IDLE, reconcileAgentState(appTmux, transcriptRunning = true).state)
     }
+
+    @Test
+    fun gpuBackendsSnapshotParsesLiveAndSwitchingState() {
+        val raw = """
+            {
+              "type":"backends",
+              "gpu":{"name":"RTX 4070","vramUsedMb":7400,"vramTotalMb":8188,"utilPct":24,"tempC":52},
+              "active":"qwen4",
+              "busy":1,
+              "switching":{"to":"qwen4-x4","phase":"draining","since":1700},
+              "backends":[
+                {"id":"qwen4","label":"Qwen4 35B · 1x Turbo (262K)","kind":"llm","model":"qwen4-35b","baseUrl":"http://127.0.0.1:8085/v1","port":8085,"slots":1,"contextWindow":262144,"gpuExclusive":true,"active":true},
+                {"id":"qwen4-x4","label":"Qwen4 35B · Squad x4 (128K)","kind":"llm","model":"qwen4-35b","baseUrl":"http://127.0.0.1:8085/v1","port":8085,"slots":4,"contextWindow":131072,"gpuExclusive":true,"active":false}
+              ]
+            }
+        """.trimIndent()
+        val parsed = Incoming.parse(raw) as Incoming.Backends
+        assertEquals("RTX 4070", parsed.state.gpu?.name)
+        assertEquals(7400, parsed.state.gpu?.vramUsedMb)
+        assertEquals("qwen4", parsed.state.active)
+        assertEquals(1, parsed.state.busy)
+        assertEquals("qwen4-x4", parsed.state.switching?.to)
+        assertEquals("draining", parsed.state.switching?.phase)
+        assertEquals(2, parsed.state.backends.size)
+        assertTrue(parsed.state.backends[0].active)
+        assertEquals(4, parsed.state.backends[1].slots)
+    }
 }
