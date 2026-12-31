@@ -96,6 +96,7 @@ import dev.kinoko.app.Attachment
 import dev.kinoko.app.data.AgentInfo
 import dev.kinoko.app.data.AgentState
 import dev.kinoko.app.data.AssistantItem
+import dev.kinoko.app.data.BackendsState
 import dev.kinoko.app.data.CommandInfo
 import dev.kinoko.app.data.CommandResult
 import dev.kinoko.app.data.Connection
@@ -134,6 +135,11 @@ fun ChatScreen(
     speech: Boolean = false,
     speaker: Boolean = false,
     onSpeaker: () -> Unit = {},
+    backends: BackendsState? = null,
+    backendSwitching: Boolean = false,
+    onRefreshBackends: () -> Unit = {},
+    onSwitchBackend: (String, Boolean) -> Unit = { _, _ -> },
+    onStopBackend: (Boolean) -> Unit = {},
 ) {
     BackHandler(enabled = panel != null) { onClosePanel() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -145,6 +151,7 @@ fun ChatScreen(
     val attachments = remember { mutableStateListOf<Attachment>() }
     var refused by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var backendSheet by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(list) {
@@ -211,6 +218,12 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        GpuStatusPill(
+                            backends = backends,
+                            switching = backendSwitching,
+                            onClick = { backendSheet = true; onRefreshBackends() },
+                            modifier = Modifier.padding(end = 2.dp),
+                        )
                         if (agent?.discovered == true) {
                             IconButton(onClick = { onCommand("refresh", "") }) {
                                 Icon(Icons.Outlined.Refresh, "refresh terminal", tint = Kinoko.cyan)
@@ -452,6 +465,24 @@ fun ChatScreen(
                 )
             }
         }
+    }
+    if (backendSheet) {
+        BackendSheet(
+            backends = backends,
+            switching = backendSwitching,
+            onDismiss = { backendSheet = false },
+            onRefresh = onRefreshBackends,
+            onSwitch = { id, force -> onSwitchBackend(id, force) },
+            onStop = { force -> onStopBackend(force) },
+            onThinking = if (agent != null && !agent.discovered) {
+                { lvl ->
+                    onCommand("thinking", lvl)
+                    backendSheet = false
+                }
+            } else {
+                null
+            },
+        )
     }
 }
 

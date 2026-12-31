@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import dev.kinoko.app.data.AgentInfo
 import dev.kinoko.app.data.AgentState
+import dev.kinoko.app.data.BackendsState
 import dev.kinoko.app.data.BloodCore
 import dev.kinoko.app.data.CommandInfo
 import dev.kinoko.app.data.CommandResult
@@ -74,6 +75,8 @@ data class UiState(
     val rendered: Map<String, List<String>> = emptyMap(),
     val speech: Boolean = false,
     val speaker: Boolean = false,
+    val backends: BackendsState? = null,
+    val backendSwitching: Boolean = false,
     val bloodVersion: String = BloodCore.version,
 )
 
@@ -271,8 +274,12 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                         attachedHarnesses = currentAttachedHarnesses(),
                     )
                 }
+                sendTo(hostId, "backends") {}
             }
             is Incoming.Profile -> _state.update { it.copy(profile = msg.name) }
+            is Incoming.Backends -> {
+                _state.update { it.copy(backends = msg.state, backendSwitching = msg.state.switching != null) }
+            }
             is Incoming.Agents -> {
                 val prev = _state.value.agents
                 agentsByHost[hostId] = tagAgents(hostId, msg.agents)
@@ -411,7 +418,7 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
                 _state.update { it.copy(rendered = it.rendered + (key to msg.lines)) }
             }
             is Incoming.Error -> {
-                _state.update { st -> st.copy(commandBusy = false, panelCommand = if (st.panel == null) null else st.panelCommand) }
+                _state.update { st -> st.copy(commandBusy = false, backendSwitching = false, panelCommand = if (st.panel == null) null else st.panelCommand) }
                 val key = asked.remove(msg.id)
                 when {
                     key != null -> _state.update { it.copy(rendered = it.rendered + (key to emptyList())) }
@@ -712,5 +719,35 @@ class HubCore(private val app: Application, private val foreground: () -> Boolea
         val (hid, aid) = splitKey(agentGlobalKey)
         if (_state.value.open == agentGlobalKey) hush()
         if (sendTo(hid, "stop") { put("agent", aid) } && _state.value.open == agentGlobalKey) _state.update { it.copy(open = null) }
+    }
+
+    fun loadBackends() {
+        val hid = activeHostId() ?: return
+        sendTo(hid, "backends") {}
+    }
+
+    fun switchBackend(backendId: String, force: Boolean = false) {
+        val open = _state.value.open
+        val hid = if (open != null) splitKey(open).first else (activeHostId() ?: return)
+        val aid = if (open != null) splitKey(open).second else null
+        _state.update { it.copy(backendSwitching = true) }
+        val sent = sendTo(hid, "backend_switch") {
+            put("backend", backendId)
+            put("force", force)
+            put("waitMs", 25_000)
+            put("updateDefault", true)
+            if (!aid.isNullOrBlank()) put("agent", aid)
+        }
+        if (!sent) _state.update { it.copy(backendSwitching = false) }
+    }
+
+    fun stopBackend(force: Boolean = false) {
+        val hid = activeHostId() ?: return
+        _state.update { it.copy(backendSwitching = true) }
+        val sent = sendTo(hid, "backend_stop") {
+            put("force", force)
+            put("waitMs", 15_000)
+        }
+        if (!sent) _state.update { it.copy(backendSwitching = false) }
     }
 }

@@ -168,6 +168,11 @@ fun App(vm: HubCore) {
                         onLoadProjects = { vm.loadProjects() },
                         onStart = { cwd, session, harness -> vm.start(cwd, session, harness) },
                         onForget = { vm.forget() },
+                        backends = state.backends,
+                        backendSwitching = state.backendSwitching,
+                        onRefreshBackends = vm::loadBackends,
+                        onSwitchBackend = vm::switchBackend,
+                        onStopBackend = vm::stopBackend,
                     )
                     Screen.CHAT -> {
                         val key = state.open.orEmpty()
@@ -195,6 +200,11 @@ fun App(vm: HubCore) {
                             speech = state.speech,
                             speaker = state.speaker,
                             onSpeaker = vm::toggleSpeaker,
+                            backends = state.backends,
+                            backendSwitching = state.backendSwitching,
+                            onRefreshBackends = vm::loadBackends,
+                            onSwitchBackend = vm::switchBackend,
+                            onStopBackend = vm::stopBackend,
                         )
                     }
                 }
